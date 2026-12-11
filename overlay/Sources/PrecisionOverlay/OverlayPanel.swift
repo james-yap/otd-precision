@@ -21,27 +21,50 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The click-through rectangle plus the draggable label tab.
+/// The rectangle, which takes mouse events only while Command is held, plus the draggable label tab.
 @MainActor
 final class OverlayController {
     private let rectPanel = OverlayPanel(clickThrough: true)
     private let tabPanel = OverlayPanel(clickThrough: false)
+    private let rectView: RectView
     private let tabView: TabView
+    private var commandPoll: Timer?
 
     init(onDrag: @escaping (NSRect) -> Void) {
-        rectPanel.contentView = RectView()
+        rectView = RectView(onDrag: onDrag)
+        rectPanel.contentView = rectView
         tabView = TabView(onDrag: onDrag)
         tabPanel.contentView = tabView
     }
 
+    /// Watching Command with an event monitor needs Accessibility access, so poll the modifier state instead.
+    /// The rectangle stays clickable until the mouse is released so a Cmd-drag survives letting go of Command.
+    private func setCommandPolling(_ on: Bool) {
+        guard on != (commandPoll != nil) else { return }
+        commandPoll?.invalidate()
+        commandPoll = nil
+        rectPanel.ignoresMouseEvents = true
+        guard on else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [rectPanel] _ in
+            MainActor.assumeIsolated {
+                guard NSEvent.pressedMouseButtons == 0 else { return }
+                let clickThrough = !NSEvent.modifierFlags.contains(.command)
+                if rectPanel.ignoresMouseEvents != clickThrough { rectPanel.ignoresMouseEvents = clickThrough }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        commandPoll = timer
+    }
+
     func show(_ rect: NSRect, visible: Bool) {
+        setCommandPolling(visible)
         guard visible else {
             rectPanel.orderOut(nil)
             tabPanel.orderOut(nil)
             return
         }
+        rectView.rect = rect
         tabView.rect = rect
-        rectPanel.setFrame(rect, display: true)
 
         // Sit above the rectangle's top-left corner like Wacom's, or inside it at the top of a screen.
         let size = tabView.fittingSize
