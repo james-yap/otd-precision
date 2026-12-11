@@ -36,7 +36,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+identity="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Apple Development:/ {print $2; exit}')}"
+if [ -z "$identity" ]; then
+    identity="$(security find-identity -v -p codesigning | awk '/^[[:space:]]+[0-9]+\)/ {print $2; exit}')"
+fi
+codesign --force --sign "${identity:--}" "$app"
 
 mkdir -p "$dest"
 rm -rf "$dest/Precision Overlay.app"
