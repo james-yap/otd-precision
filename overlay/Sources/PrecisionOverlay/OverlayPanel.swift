@@ -35,6 +35,7 @@ final class OverlayController {
         rectPanel.contentView = rectView
         tabView = TabView(onDrag: onDrag)
         tabPanel.contentView = tabView
+        allowCursorChangesInBackground()
     }
 
     /// Watching Command with an event monitor needs Accessibility access, so poll the modifier state instead.
@@ -83,4 +84,15 @@ final class OverlayController {
         rectPanel.orderFrontRegardless()
         tabPanel.orderFrontRegardless()
     }
+}
+
+/// The overlay app is never frontmost, and the window server ignores cursor changes from background apps
+/// unless the connection opts in. There is no public API for this; without it the hand cursor never shows.
+@_silgen_name("_CGSDefaultConnection") private func _CGSDefaultConnection() -> Int32
+@_silgen_name("CGSSetConnectionProperty")
+private func CGSSetConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
+
+private func allowCursorChangesInBackground() {
+    let connection = _CGSDefaultConnection()
+    _ = CGSSetConnectionProperty(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
 }

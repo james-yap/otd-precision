@@ -8,7 +8,7 @@ enum OverlayStyle {
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
     /// Border while Command is held and the rectangle can be dragged.
     static let movableBorderColor = NSColor.controlAccentColor
-    static let movableBorderWidth: CGFloat = 2
+    static let movableBorderWidth: CGFloat = 3
     static let label = "Precision mode"
     static let labelFont = NSFont.systemFont(ofSize: 11)
     static let labelColor = NSColor.black
