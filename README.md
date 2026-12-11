@@ -11,7 +11,8 @@ tablet maps into a smaller rectangle on screen, shown by an always-on-top overla
 1. Install OpenTabletDriver 0.6.8.1 (the plugin is built against that version) and uninstall the Wacom driver.
 2. In OTD, use Absolute Mode and map the tablet to a whole display.
 3. `scripts/dev-install.sh`, restart OTD, enable the **Precision Mode** filter, then Apply and Save.
-4. `swift run -c release --package-path overlay`
+4. `scripts/build-app.sh` installs **Precision Overlay.app** into `/Applications` (pass another folder to install elsewhere), then launch it like any app.
+   To run it without installing: `swift run -c release --package-path overlay`.
 
 The plugin starts listening once the pen first moves, and the overlay reconnects every second until it can.
 
