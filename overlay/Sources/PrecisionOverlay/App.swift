@@ -19,6 +19,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private let defaults = UserDefaults.standard
     private let bridge = BridgeClient()
+    private let dragButtonFix = DragButtonFix()  // OTD workaround, see DragButtonFix.swift
     private var overlay: OverlayController!
     private var statusItem: NSStatusItem!
     private var toggleItem: NSMenuItem!
@@ -49,6 +50,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         bridge.onConnect = { [weak self] in self?.sendState() }
         bridge.onDragHeld = { [weak self] held in self?.overlay.dragHeld = held }
         bridge.start()
+        dragButtonFix.start()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
