@@ -43,17 +43,24 @@ final class OverlayController {
         guard on != (commandPoll != nil) else { return }
         commandPoll?.invalidate()
         commandPoll = nil
-        rectPanel.ignoresMouseEvents = true
+        setMovable(false)
         guard on else { return }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [rectPanel] _ in
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard NSEvent.pressedMouseButtons == 0 else { return }
-                let clickThrough = !NSEvent.modifierFlags.contains(.command)
-                if rectPanel.ignoresMouseEvents != clickThrough { rectPanel.ignoresMouseEvents = clickThrough }
+                self?.setMovable(NSEvent.modifierFlags.contains(.command))
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         commandPoll = timer
+    }
+
+    private func setMovable(_ movable: Bool) {
+        guard movable != rectView.movable else { return }
+        rectView.movable = movable
+        rectPanel.ignoresMouseEvents = !movable
+        // Pressing or releasing Command without moving the pointer sends no mouse event, so update the cursor here.
+        if rectPanel.frame.contains(NSEvent.mouseLocation) { (movable ? NSCursor.openHand : .arrow).set() }
     }
 
     func show(_ rect: NSRect, visible: Bool) {

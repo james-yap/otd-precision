@@ -6,6 +6,9 @@ enum OverlayStyle {
     static let borderColor = NSColor.black.withAlphaComponent(0.75)
     static let borderWidth: CGFloat = 1
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
+    /// Border while Command is held and the rectangle can be dragged.
+    static let movableBorderColor = NSColor.controlAccentColor
+    static let movableBorderWidth: CGFloat = 2
     static let label = "Precision mode"
     static let labelFont = NSFont.systemFont(ofSize: 11)
     static let labelColor = NSColor.black
@@ -32,7 +35,7 @@ class DragView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         dragStart = (NSEvent.mouseLocation, rect)
-        NSCursor.closedHand.push()
+        NSCursor.closedHand.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -44,20 +47,39 @@ class DragView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard dragStart != nil else { return }
         dragStart = nil
-        NSCursor.pop()
+        NSCursor.openHand.set()
     }
 }
 
 /// The rectangle itself; it only receives mouse events while Command is held, so Cmd-drag moves it.
 final class RectView: DragView {
+    /// Command is held: highlight the border and show the hand cursor over the rectangle.
+    var movable = false {
+        didSet { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         OverlayStyle.fillColor.setFill()
         bounds.fill()
-        let border = NSBezierPath(rect: bounds.insetBy(dx: OverlayStyle.borderWidth / 2, dy: OverlayStyle.borderWidth / 2))
-        border.lineWidth = OverlayStyle.borderWidth
-        OverlayStyle.borderColor.setStroke()
+        let width = movable ? OverlayStyle.movableBorderWidth : OverlayStyle.borderWidth
+        let border = NSBezierPath(rect: bounds.insetBy(dx: width / 2, dy: width / 2))
+        border.lineWidth = width
+        (movable ? OverlayStyle.movableBorderColor : OverlayStyle.borderColor).setStroke()
         border.stroke()
     }
+
+    // The overlay app is never active, so cursor rects don't apply; set the cursor on mouse movement instead.
+    // Movement only reaches this view while Command is held.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { NSCursor.openHand.set() }
+    override func mouseMoved(with event: NSEvent) { NSCursor.openHand.set() }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
 }
 
 /// The label tab; dragging it moves the precision rectangle.
