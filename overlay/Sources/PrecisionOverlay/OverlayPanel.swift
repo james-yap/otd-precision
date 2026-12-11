@@ -65,6 +65,7 @@ final class OverlayController {
         }
         rectView.rect = rect
         tabView.rect = rect
+        rectPanel.setFrame(rect, display: true)
 
         // Sit above the rectangle's top-left corner like Wacom's, or inside it at the top of a screen.
         let size = tabView.fittingSize
