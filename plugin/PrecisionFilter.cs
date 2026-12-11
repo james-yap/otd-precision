@@ -17,6 +17,8 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
     private IVirtualScreen? virtualScreen;
     private IDisplay[] displays = [];
     private Vector2 globalToOtd;
+    /// Hold to Drag was held; stays set until the pen lifts so letting go mid-drag doesn't snap the mapping back.
+    private bool dragging;
 
     public event Action<IDeviceReport>? Emit;
 
@@ -40,8 +42,11 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
     {
         OverlayBridge.EnsureStarted();
 
+        dragging = DragBinding.Held || (dragging && report is not ITabletReport { Pressure: 0 });
+        var bypassed = BypassBinding.Held || dragging;
+
         var state = PrecisionState.Current;
-        if (state.Active && !BypassBinding.Held && report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
+        if (state.Active && !bypassed && report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
         {
             var displayOrigin = display.Position;
             var displaySize = new Vector2(display.Width, display.Height);

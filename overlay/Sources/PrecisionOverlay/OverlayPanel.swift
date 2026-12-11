@@ -21,14 +21,19 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The rectangle, which takes mouse events only while Command is held, plus the draggable label tab.
+/// The rectangle, which takes mouse events only while the Hold to Drag binding is held, plus the draggable label tab.
 @MainActor
 final class OverlayController {
     private let rectPanel = OverlayPanel(clickThrough: true)
     private let tabPanel = OverlayPanel(clickThrough: false)
     private let rectView: RectView
     private let tabView: TabView
-    private var commandPoll: Timer?
+    private var pointerPoll: Timer?
+
+    /// The plugin's Hold to Drag binding is held.
+    var dragHeld = false {
+        didSet { updateMovable() }
+    }
 
     init(onDrag: @escaping (NSRect) -> Void) {
         rectView = RectView(onDrag: onDrag)
@@ -37,24 +42,25 @@ final class OverlayController {
         tabPanel.contentView = tabView
     }
 
-    /// Watching Command with an event monitor needs Accessibility access, so poll the modifier state instead.
-    /// The rectangle is movable while Command is held with the pointer inside it, and stays so until the mouse
-    /// is released so a Cmd-drag survives letting go of Command or outrunning the rectangle.
-    private func setCommandPolling(_ on: Bool) {
-        guard on != (commandPoll != nil) else { return }
-        commandPoll?.invalidate()
-        commandPoll = nil
+    /// The click-through rectangle gets no mouse-moved events, so poll the pointer instead.
+    /// The rectangle is movable while Hold to Drag is held with the pointer inside it, and stays so until the mouse
+    /// is released so a drag survives letting go of the binding or outrunning the rectangle.
+    private func setPointerPolling(_ on: Bool) {
+        guard on != (pointerPoll != nil) else { return }
+        pointerPoll?.invalidate()
+        pointerPoll = nil
         setMovable(false)
         guard on else { return }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, NSEvent.pressedMouseButtons == 0 else { return }
-                self.setMovable(
-                    NSEvent.modifierFlags.contains(.command) && self.rectPanel.frame.contains(NSEvent.mouseLocation))
-            }
+            MainActor.assumeIsolated { self?.updateMovable() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        commandPoll = timer
+        pointerPoll = timer
+    }
+
+    private func updateMovable() {
+        guard pointerPoll != nil, NSEvent.pressedMouseButtons == 0 else { return }
+        setMovable(dragHeld && rectPanel.frame.contains(NSEvent.mouseLocation))
     }
 
     private func setMovable(_ movable: Bool) {
@@ -64,7 +70,7 @@ final class OverlayController {
     }
 
     func show(_ rect: NSRect, visible: Bool) {
-        setCommandPolling(visible)
+        setPointerPolling(visible)
         guard visible else {
             rectPanel.orderOut(nil)
             tabPanel.orderOut(nil)

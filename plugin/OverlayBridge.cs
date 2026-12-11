@@ -6,8 +6,9 @@ using OpenTabletDriver.Plugin;
 namespace PrecisionMode;
 
 /// <summary>
-/// Unix socket server the overlay app connects to. Each line is a JSON object:
-/// <c>{"active":true,"rect":[x,y,width,height]}</c> in macOS global display coordinates.
+/// Unix socket server the overlay app connects to. Each line is a JSON object.
+/// Overlay to plugin: <c>{"active":true,"rect":[x,y,width,height]}</c> in macOS global display coordinates.
+/// Plugin to overlay: <c>{"drag":true}</c> whenever the Hold to Drag binding changes, and on connect.
 /// </summary>
 internal static class OverlayBridge
 {
@@ -18,6 +19,31 @@ internal static class OverlayBridge
         "Library", "Application Support", "otd-precision", "bridge.sock");
 
     private static int started;
+    private static readonly List<Stream> clients = [];
+
+    /// <summary>Tells every connected overlay whether the Hold to Drag binding is held.</summary>
+    public static void Broadcast()
+    {
+        lock (clients)
+        {
+            foreach (var client in clients.ToArray())
+                Send(client);
+        }
+    }
+
+    /// <summary>Call with <see cref="clients"/> locked.</summary>
+    private static void Send(Stream client)
+    {
+        var line = DragBinding.Held ? "{\"drag\":true}\n"u8 : "{\"drag\":false}\n"u8;
+        try
+        {
+            client.Write(line);
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException)
+        {
+            clients.Remove(client);
+        }
+    }
 
     public static void EnsureStarted()
     {
@@ -51,15 +77,23 @@ internal static class OverlayBridge
 
     private static void Serve(Socket client)
     {
+        var stream = new NetworkStream(client, ownsSocket: true);
+        lock (clients)
+        {
+            clients.Add(stream);
+            Send(stream);
+        }
         try
         {
-            using var reader = new StreamReader(new NetworkStream(client, ownsSocket: true));
+            using var reader = new StreamReader(stream);
             while (reader.ReadLine() is { } line)
                 Apply(line);
         }
         catch (IOException)
         {
         }
+        lock (clients)
+            clients.Remove(stream);
 
         // Without the overlay the rectangle is invisible, so stop confining the pen.
         PrecisionState.Current = PrecisionState.Current with { Active = false };

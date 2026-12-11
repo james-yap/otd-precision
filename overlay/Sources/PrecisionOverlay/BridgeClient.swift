@@ -4,11 +4,14 @@ import Foundation
 @MainActor
 final class BridgeClient {
     var onConnect: (() -> Void)?
+    /// Whether the plugin's Hold to Drag binding is held; reported false when the connection drops.
+    var onDragHeld: ((Bool) -> Void)?
 
     private let path = NSHomeDirectory() + "/Library/Application Support/otd-precision/bridge.sock"
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private var retryTimer: Timer?
+    private var pending = Data()
 
     func start() {
         connect()
@@ -46,13 +49,31 @@ final class BridgeClient {
         }
 
         fd = socketFD
-        // The plugin never writes, so readable means the driver closed the connection.
         let source = DispatchSource.makeReadSource(fileDescriptor: socketFD, queue: .main)
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.disconnect() } }
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.receive() } }
         source.setCancelHandler { close(socketFD) }
         source.resume()
         readSource = source
         onConnect?()
+    }
+
+    private func receive() {
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+        guard count > 0 else {
+            disconnect()
+            return
+        }
+        pending.append(contentsOf: buffer[..<count])
+        while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = pending[pending.startIndex..<newline]
+            pending.removeSubrange(pending.startIndex...newline)
+            if let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                let drag = message["drag"] as? Bool
+            {
+                onDragHeld?(drag)
+            }
+        }
     }
 
     private func disconnect() {
@@ -60,5 +81,7 @@ final class BridgeClient {
         readSource?.cancel()
         readSource = nil
         fd = -1
+        pending.removeAll()
+        onDragHeld?(false)
     }
 }

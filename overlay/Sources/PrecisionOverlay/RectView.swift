@@ -6,7 +6,7 @@ enum OverlayStyle {
     static let borderColor = NSColor.black.withAlphaComponent(0.75)
     static let borderWidth: CGFloat = 1
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
-    /// Border while Command is held and the rectangle can be dragged.
+    /// Border while Hold to Drag is held and the rectangle can be dragged.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
     /// Border while the rectangle is being dragged.
@@ -54,9 +54,9 @@ class DragView: NSView {
     }
 }
 
-/// The rectangle itself; it only receives mouse events while Command is held, so Cmd-drag moves it.
+/// The rectangle itself; it only receives mouse events while Hold to Drag is held, so the pen or mouse can drag it.
 final class RectView: DragView {
-    /// Command is held: highlight the border to show the rectangle can be dragged.
+    /// Hold to Drag is held: highlight the border to show the rectangle can be dragged.
     var movable = false {
         didSet { needsDisplay = true }
     }

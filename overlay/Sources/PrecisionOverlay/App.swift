@@ -47,6 +47,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         rect = fitted(rect.isEmpty ? centered(on: NSScreen.screens[0]) : rect)
 
         bridge.onConnect = { [weak self] in self?.sendState() }
+        bridge.onDragHeld = { [weak self] held in self?.overlay.dragHeld = held }
         bridge.start()
 
         NotificationCenter.default.addObserver(

@@ -4,7 +4,7 @@ Wacom-style precision mode for [OpenTabletDriver](https://opentabletdriver.net) 
 tablet maps into a smaller rectangle on screen, shown by an always-on-top overlay you can drag with the mouse.
 
 - `plugin/`: OTD filter (C#). Remaps pen positions into the rectangle.
-- `overlay/`: menu bar app (Swift). Draws the rectangle, lets you drag it by its label tab, and turns precision mode on and off.
+- `overlay/`: menu bar app (Swift). Draws the rectangle, lets you drag it, and turns precision mode on and off.
 
 ## Setup
 
@@ -19,17 +19,26 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Using it
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
-- Drag the "Precision mode" tab, or Cmd-drag anywhere inside the rectangle, to move it. Holding Cmd over the rectangle highlights its border, and a Cmd-drag thickens it further in orange. Otherwise the overlay passes clicks through.
+- Drag the "Precision mode" tab to move it with the mouse. Otherwise the overlay passes clicks through.
 - Quitting the overlay turns precision mode off.
-- Hold to bypass: in OTD's Bindings tab, set an express key (or pen button) to **Precision Mode: Hold to Bypass**. While it's held, the pen maps to the whole display; letting go returns to the rectangle.
+- Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
+  - **Precision Mode: Hold to Bypass**: while held, the pen maps to the whole display; letting go returns to the rectangle.
+  - **Precision Mode: Hold to Drag**: while held, the pen maps to the whole display and the rectangle can be dragged from anywhere inside it with the pen or mouse. Hovering over it highlights its border, and dragging thickens it further in orange.
 - Appearance lives in `OverlayStyle` in `overlay/Sources/PrecisionOverlay/RectView.swift`.
 
-## Overlay to plugin protocol
+## Overlay and plugin protocol
 
-The overlay connects to `~/Library/Application Support/otd-precision/bridge.sock` and sends one JSON object per line:
+The overlay connects to `~/Library/Application Support/otd-precision/bridge.sock`. Both sides send one JSON object per line.
+The overlay sends the rectangle:
 
 ```json
 {"active":true,"rect":[x,y,width,height]}
+```
+
+The plugin sends whether Hold to Drag is held, on connect and whenever it changes:
+
+```json
+{"drag":true}
 ```
 
 `rect` is in macOS global display coordinates: points, origin at the top-left of the main display, y down.
