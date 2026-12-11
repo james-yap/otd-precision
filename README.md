@@ -27,10 +27,8 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
   - **Precision Mode: Hold to Bypass**: while held, the pen maps to the whole display; letting go returns to the rectangle.
   - **Precision Mode: Hold to Drag**: while held, the pen maps to the whole display and the rectangle can be dragged from anywhere inside it with the pen or mouse. Hovering over it highlights its border, and dragging thickens it further in orange.
-- Give Precision Overlay Accessibility permission (it asks on launch). It keeps the overlay transparent to scrolling
-  while intercepting drags, and works around an OTD 0.6.8.1 bug where drags started with a pen button (e.g.
-  middle-button panning in PDF Expert) lose their button; see `overlay/Sources/PrecisionOverlay/DragButtonFix.swift`,
-  which is meant to be deleted once OTD fixes it.
+- Give Precision Overlay Accessibility permission (it asks on launch) so it can intercept drags while staying
+  transparent to scrolling.
 - Appearance lives in `OverlayStyle` in `overlay/Sources/PrecisionOverlay/RectView.swift`.
 
 ## Overlay and plugin protocol
