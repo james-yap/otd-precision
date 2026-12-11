@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 /// Borderless, always-on-top, click-through panel that never takes focus from the app you are working in.
 final class OverlayPanel: NSPanel {
@@ -21,13 +22,19 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The rectangle. It passes clicks through except in an invisible grab band straddling its border, which the mouse
-/// (not the pen) can drag it by, or anywhere in it while the Hold to Drag binding is held.
+/// The rectangle. It stays click-through to scrolling and other events by intercepting only left-mouse drags via an
+/// event tap when armed: either after hovering in the grab band around the border with the mouse, or immediately
+/// anywhere inside the rectangle while Hold to Drag is held. Falls back to toggling `ignoresMouseEvents` if
+/// Accessibility permission has not been granted yet.
 @MainActor
 final class OverlayController {
     private let panel = OverlayPanel()
     private let rectView: RectView
     private var pointerPoll: Timer?
+    private var dragTap: CFMachPort?
+    private var tapRetryTimer: Timer?
+    /// Monotonic uptime when the mouse entered the grab band; nil while outside.
+    private var bandEnteredAt: TimeInterval?
     /// The pointer last moved with the pen rather than the mouse.
     private var penIsPointer = false
 
@@ -49,6 +56,73 @@ final class OverlayController {
         }
         NSEvent.addGlobalMonitorForEvents(matching: moves, handler: track)
         NSEvent.addLocalMonitorForEvents(matching: moves) { track($0); return $0 }
+
+        startDragTap()
+    }
+
+    private func startDragTap() {
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        guard !installDragTap() else { return }
+        tapRetryTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.installDragTap() else { return }
+                self.tapRetryTimer?.invalidate()
+                self.tapRetryTimer = nil
+            }
+        }
+    }
+
+    private func installDragTap() -> Bool {
+        let types: [CGEventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        let mask = types.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                let controller = Unmanaged<OverlayController>.fromOpaque(refcon!).takeUnretainedValue()
+                let consumed = MainActor.assumeIsolated { controller.handleTap(type, event) }
+                return consumed ? nil : Unmanaged.passUnretained(event)
+            },
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else { return false }
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+        dragTap = tap
+        panel.ignoresMouseEvents = true
+        return true
+    }
+
+    private func handleTap(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            if let dragTap { CGEvent.tapEnable(tap: dragTap, enable: true) }
+            return false
+        case .leftMouseDown:
+            guard pointerPoll != nil, rectView.movable || dragHeld else { return false }
+            let mouse = appKitPoint(from: event.location)
+            let isPen = isTabletEvent(event)
+            if isPen { penIsPointer = true }
+            guard canGrab(at: mouse, isPen: isPen || penIsPointer) else {
+                bandEnteredAt = nil
+                setMovable(false)
+                return false
+            }
+            setMovable(true)
+            rectView.beginDrag(at: mouse)
+            return true
+        case .leftMouseDragged:
+            guard rectView.isDragging else { return false }
+            rectView.continueDrag(to: appKitPoint(from: event.location))
+            return true
+        case .leftMouseUp:
+            guard rectView.isDragging else { return false }
+            rectView.endDrag()
+            if !canGrab(at: appKitPoint(from: event.location), isPen: penIsPointer) {
+                bandEnteredAt = nil
+                setMovable(false)
+            }
+            return true
+        default:
+            return false
+        }
     }
 
     /// The click-through panel gets no mouse-moved events, so poll the pointer instead.
@@ -58,6 +132,8 @@ final class OverlayController {
         guard on != (pointerPoll != nil) else { return }
         pointerPoll?.invalidate()
         pointerPoll = nil
+        bandEnteredAt = nil
+        rectView.endDrag()
         setMovable(false)
         guard on else { return }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -71,17 +147,39 @@ final class OverlayController {
     /// would keep it from drawing near the rectangle's edges, and dragging with it would move the rectangle under the
     /// pen and run away. The pen drags with Hold to Drag, which maps it to the whole display.
     private func updateMovable() {
-        guard pointerPoll != nil, NSEvent.pressedMouseButtons == 0 else { return }
+        guard pointerPoll != nil, !rectView.isDragging, NSEvent.pressedMouseButtons == 0 else { return }
         let mouse = NSEvent.mouseLocation
+        let inPanel = panel.frame.contains(mouse)
         let margin = OverlayStyle.grabMargin
-        let inBand = !penIsPointer && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
-        setMovable(panel.frame.contains(mouse) && (dragHeld || inBand))
+        let inBand = inPanel && !penIsPointer && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
+        let now = ProcessInfo.processInfo.systemUptime
+        bandEnteredAt = inBand ? (bandEnteredAt ?? now) : nil
+        let bandArmed = bandEnteredAt.map { now - $0 >= OverlayStyle.hoverDelay } ?? false
+        setMovable((inPanel && dragHeld) || bandArmed)
+    }
+
+    private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {
+        guard panel.frame.contains(mouse) else { return false }
+        if dragHeld { return true }
+        let margin = OverlayStyle.grabMargin
+        return !isPen && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
     }
 
     private func setMovable(_ movable: Bool) {
         guard movable != rectView.movable else { return }
         rectView.movable = movable
-        panel.ignoresMouseEvents = !movable
+        if dragTap == nil { panel.ignoresMouseEvents = !movable }
+    }
+
+    private func appKitPoint(from cgPoint: CGPoint) -> NSPoint {
+        guard let mainHeight = NSScreen.screens.first?.frame.height else { return NSEvent.mouseLocation }
+        return NSPoint(x: cgPoint.x, y: mainHeight - cgPoint.y)
+    }
+
+    private func isTabletEvent(_ event: CGEvent) -> Bool {
+        let subtype = event.getIntegerValueField(.mouseEventSubtype)
+        return subtype == Int64(CGEventMouseSubtype.tabletPoint.rawValue)
+            || subtype == Int64(CGEventMouseSubtype.tabletProximity.rawValue)
     }
 
     func show(_ rect: NSRect, visible: Bool) {

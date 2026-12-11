@@ -8,6 +8,8 @@ enum OverlayStyle {
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
     /// How far the invisible grab band reaches on each side of the border; the mouse drags the rectangle from there.
     static let grabMargin: CGFloat = 16
+    /// How long the mouse must stay in the grab band before the border highlights and accepts drags.
+    static let hoverDelay: TimeInterval = 0.2
     /// Border while the rectangle can be dragged: the pointer is in the grab band, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
@@ -18,8 +20,9 @@ enum OverlayStyle {
     static let hiddenFromScreenCapture = false
 }
 
-/// The rectangle, drawn `OverlayStyle.grabMargin` inside the view so the grab band around it takes the mouse.
-/// It only receives mouse events while movable; dragging it moves the precision rectangle.
+/// The rectangle, drawn `OverlayStyle.grabMargin` inside the view so the grab band around it frames the border.
+/// Normally driven by `OverlayController`'s event tap so the panel stays click-through to scrolling; the AppKit mouse
+/// overrides serve as a fallback when Accessibility permission has not been granted.
 final class RectView: NSView {
     /// The precision rectangle in screen coordinates.
     var rect = NSRect.zero
@@ -27,6 +30,7 @@ final class RectView: NSView {
     var movable = false {
         didSet { needsDisplay = true }
     }
+    var isDragging: Bool { dragStart != nil }
     private let onDrag: (NSRect) -> Void
     private var dragStart: (mouse: NSPoint, rect: NSRect)? {
         didSet { if (dragStart == nil) != (oldValue == nil) { needsDisplay = true } }
@@ -41,18 +45,29 @@ final class RectView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
-        dragStart = (NSEvent.mouseLocation, rect)
+    func beginDrag(at mouse: NSPoint) {
+        dragStart = (mouse, rect)
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    func continueDrag(to mouse: NSPoint) {
         guard let start = dragStart else { return }
-        let mouse = NSEvent.mouseLocation
         onDrag(start.rect.offsetBy(dx: mouse.x - start.mouse.x, dy: mouse.y - start.mouse.y))
     }
 
-    override func mouseUp(with event: NSEvent) {
+    func endDrag() {
         dragStart = nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        beginDrag(at: NSEvent.mouseLocation)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        continueDrag(to: NSEvent.mouseLocation)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        endDrag()
     }
 
     override func draw(_ dirtyRect: NSRect) {

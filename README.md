@@ -19,15 +19,17 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Using it
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
-- Drag the rectangle with the mouse from anywhere within 16 pt of its border, inside or outside; the border highlights
-  when you can. The pen draws there as usual. Otherwise the overlay passes clicks through.
+- Drag the rectangle with the mouse from anywhere within 16 pt of its border, inside or outside; after a brief hover
+  delay the border highlights when you can. Scroll events pass through to whatever is underneath, and the pen draws there
+  as usual. Otherwise the overlay passes clicks through.
 - Quitting the overlay turns precision mode off.
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
   - **Precision Mode: Hold to Bypass**: while held, the pen maps to the whole display; letting go returns to the rectangle.
   - **Precision Mode: Hold to Drag**: while held, the pen maps to the whole display and the rectangle can be dragged from anywhere inside it with the pen or mouse. Hovering over it highlights its border, and dragging thickens it further in orange.
-- Give Precision Overlay Accessibility permission (it asks on launch). It works around an OTD 0.6.8.1 bug where drags
-  started with a pen button (e.g. middle-button panning in PDF Expert) lose their button; see
-  `overlay/Sources/PrecisionOverlay/DragButtonFix.swift`, which is meant to be deleted once OTD fixes it.
+- Give Precision Overlay Accessibility permission (it asks on launch). It keeps the overlay transparent to scrolling
+  while intercepting drags, and works around an OTD 0.6.8.1 bug where drags started with a pen button (e.g.
+  middle-button panning in PDF Expert) lose their button; see `overlay/Sources/PrecisionOverlay/DragButtonFix.swift`,
+  which is meant to be deleted once OTD fixes it.
 - Appearance lives in `OverlayStyle` in `overlay/Sources/PrecisionOverlay/RectView.swift`.
 
 ## Overlay and plugin protocol
