@@ -121,8 +121,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func sendState() {
         // CoreGraphics global coordinates: origin at the top-left of the main display, y down.
         let mainHeight = NSScreen.screens[0].frame.height
-        let r = [rect.minX, mainHeight - rect.maxY, rect.width, rect.height].map { Double($0) }
-        bridge.send(#"{"active":\#(active),"rect":[\#(r[0]),\#(r[1]),\#(r[2]),\#(r[3])]}"#)
+        let r = cgRect(rect, mainHeight: mainHeight)
+        let s = cgRect(screen(for: rect).frame, mainHeight: mainHeight)
+        bridge.send(
+            #"{"active":\#(active),"rect":[\#(r[0]),\#(r[1]),\#(r[2]),\#(r[3])],"screen":[\#(s[0]),\#(s[1]),\#(s[2]),\#(s[3])]}"#
+        )
+    }
+
+    private func cgRect(_ r: NSRect, mainHeight: CGFloat) -> [Double] {
+        [r.minX, mainHeight - r.maxY, r.width, r.height].map { Double($0) }
     }
 
     /// Sizes the rectangle to `fraction` of the screen under its center and keeps it on that screen.

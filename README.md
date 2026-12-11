@@ -22,7 +22,8 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 - Drag the rectangle with the mouse from anywhere within 16 pt of its border, inside or outside; after a brief hover
   delay the border highlights when you can. Scroll events pass through to whatever is underneath, and the pen draws there
   as usual. Otherwise the overlay passes clicks through.
-- Quitting the overlay turns precision mode off.
+- Dragging the rectangle onto another screen switches the pen to that screen—including when precision mode is off, bypassed, or while holding Hold to Drag.
+- Quitting the overlay turns precision mode off and restores OTD's own display mapping.
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
   - **Precision Mode: Hold to Bypass**: while held, the pen maps to the whole display; letting go returns to the rectangle.
   - **Precision Mode: Hold to Drag**: while held, the pen maps to the whole display and the rectangle can be dragged from anywhere inside it with the pen or mouse. Hovering over it highlights its border, and dragging thickens it further in orange.
@@ -35,10 +36,10 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Overlay and plugin protocol
 
 The overlay connects to `~/Library/Application Support/otd-precision/bridge.sock`. Both sides send one JSON object per line.
-The overlay sends the rectangle:
+The overlay sends the rectangle and its containing screen:
 
 ```json
-{"active":true,"rect":[x,y,width,height]}
+{"active":true,"rect":[x,y,width,height],"screen":[sx,sy,sw,sh]}
 ```
 
 The plugin sends whether Hold to Drag is held, on connect and whenever it changes:
@@ -47,4 +48,4 @@ The plugin sends whether Hold to Drag is held, on connect and whenever it change
 {"drag":true}
 ```
 
-`rect` is in macOS global display coordinates: points, origin at the top-left of the main display, y down.
+`rect` and `screen` are in macOS global display coordinates: points, origin at the top-left of the main display, y down.

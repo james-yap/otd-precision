@@ -7,7 +7,7 @@ namespace PrecisionMode;
 
 /// <summary>
 /// Unix socket server the overlay app connects to. Each line is a JSON object.
-/// Overlay to plugin: <c>{"active":true,"rect":[x,y,width,height]}</c> in macOS global display coordinates.
+/// Overlay to plugin: <c>{"active":true,"rect":[x,y,width,height],"screen":[x,y,width,height]}</c> in macOS global display coordinates.
 /// Plugin to overlay: <c>{"drag":true}</c> whenever the Hold to Drag binding changes, and on connect.
 /// </summary>
 internal static class OverlayBridge
@@ -92,11 +92,16 @@ internal static class OverlayBridge
         catch (IOException)
         {
         }
+        bool disconnectedAll;
         lock (clients)
+        {
             clients.Remove(stream);
+            disconnectedAll = clients.Count == 0;
+        }
 
-        // Without the overlay the rectangle is invisible, so stop confining the pen.
-        PrecisionState.Current = PrecisionState.Current with { Active = false };
+        // Without the overlay the rectangle is invisible, so stop remapping the pen.
+        if (disconnectedAll)
+            PrecisionState.Current = PrecisionState.Inactive;
     }
 
     private static void Apply(string line)
@@ -105,15 +110,25 @@ internal static class OverlayBridge
         {
             using var doc = JsonDocument.Parse(line);
             var root = doc.RootElement;
-            var rect = root.GetProperty("rect");
+            var (origin, size) = ReadRect(root.GetProperty("rect"));
+            var (screenOrigin, screenSize) = root.TryGetProperty("screen", out var screen)
+                ? ReadRect(screen)
+                : (Vector2.Zero, Vector2.Zero);
             PrecisionState.Current = new PrecisionState(
                 root.GetProperty("active").GetBoolean(),
-                new Vector2(rect[0].GetSingle(), rect[1].GetSingle()),
-                new Vector2(rect[2].GetSingle(), rect[3].GetSingle()));
+                origin,
+                size,
+                screenOrigin,
+                screenSize);
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException or FormatException)
         {
             Log.Write(LogGroup, $"Ignoring malformed overlay message: {line}", LogLevel.Warning);
         }
     }
+
+    private static (Vector2 Origin, Vector2 Size) ReadRect(JsonElement rect) => (
+        new Vector2(rect[0].GetSingle(), rect[1].GetSingle()),
+        new Vector2(rect[2].GetSingle(), rect[3].GetSingle())
+    );
 }

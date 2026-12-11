@@ -8,7 +8,8 @@ using OpenTabletDriver.Plugin.Tablet;
 namespace PrecisionMode;
 
 /// <summary>
-/// Squeezes the display the pen is mapped to into the overlay's precision rectangle.
+/// Squeezes the display the pen is mapped to into the overlay's precision rectangle, and maps the pen to
+/// the overlay's screen when precision mode is off or bypassed.
 /// Assumes the tablet is mapped to a whole display in absolute mode.
 /// </summary>
 [PluginName("Precision Mode")]
@@ -46,11 +47,20 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
         var bypassed = BypassBinding.Held || dragging;
 
         var state = PrecisionState.Current;
-        if (state.Active && !bypassed && report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
+        if (report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
         {
-            var displayOrigin = display.Position;
-            var displaySize = new Vector2(display.Width, display.Height);
-            absolute.Position = state.Origin + globalToOtd + (absolute.Position - displayOrigin) / displaySize * state.Size;
+            var (targetOrigin, targetSize) = state.Active && !bypassed
+                ? (state.Origin, state.Size)
+                : (state.ScreenOrigin, state.ScreenSize);
+
+            if (targetSize.X > 0 && targetSize.Y > 0)
+            {
+                var displayOrigin = display.Position;
+                var displaySize = new Vector2(display.Width, display.Height);
+                var targetOtdOrigin = targetOrigin + globalToOtd;
+                if (targetOtdOrigin != displayOrigin || targetSize != displaySize)
+                    absolute.Position = targetOtdOrigin + (absolute.Position - displayOrigin) / displaySize * targetSize;
+            }
         }
 
         if (report != null)
