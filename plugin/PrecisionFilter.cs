@@ -41,7 +41,7 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
         OverlayBridge.EnsureStarted();
 
         var state = PrecisionState.Current;
-        if (state.Active && report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
+        if (state.Active && !BypassBinding.Held && report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
         {
             var displayOrigin = display.Position;
             var displaySize = new Vector2(display.Width, display.Height);
