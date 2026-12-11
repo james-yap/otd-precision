@@ -69,7 +69,7 @@ final class OverlayController {
         rectPanel.ignoresMouseEvents = !movable
     }
 
-    func show(_ rect: NSRect, visible: Bool) {
+    func show(_ rect: NSRect, visible: Bool, showTab: Bool) {
         setPointerPolling(visible)
         guard visible else {
             rectPanel.orderOut(nil)
@@ -79,14 +79,17 @@ final class OverlayController {
         rectView.rect = rect
         tabView.rect = rect
         rectPanel.setFrame(rect, display: true)
+        rectPanel.orderFrontRegardless()
 
+        guard showTab else {
+            tabPanel.orderOut(nil)
+            return
+        }
         // Sit above the rectangle's top-left corner like Wacom's, or inside it at the top of a screen.
         let size = tabView.fittingSize
         let screenTop = (NSScreen.screens.first { $0.frame.intersects(rect) } ?? NSScreen.screens[0]).frame.maxY
         let y = rect.maxY + size.height <= screenTop ? rect.maxY : rect.maxY - size.height
         tabPanel.setFrame(NSRect(origin: NSPoint(x: rect.minX, y: y), size: size), display: true)
-
-        rectPanel.orderFrontRegardless()
         tabPanel.orderFrontRegardless()
     }
 }
