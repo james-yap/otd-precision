@@ -19,7 +19,7 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Using it
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
-- Drag the rectangle with the mouse from anywhere within 24 pt of its border, inside or outside; the border highlights
+- Drag the rectangle with the mouse from anywhere within 16 pt of its border, inside or outside; the border highlights
   when you can. The pen draws there as usual. Otherwise the overlay passes clicks through.
 - Quitting the overlay turns precision mode off.
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:

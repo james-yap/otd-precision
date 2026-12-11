@@ -7,7 +7,7 @@ enum OverlayStyle {
     static let borderWidth: CGFloat = 1
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
     /// How far the invisible grab band reaches on each side of the border; the mouse drags the rectangle from there.
-    static let grabMargin: CGFloat = 24
+    static let grabMargin: CGFloat = 16
     /// Border while the rectangle can be dragged: the pointer is in the grab band, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
