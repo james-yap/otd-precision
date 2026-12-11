@@ -1,8 +1,8 @@
 import AppKit
 
-/// Borderless, always-on-top panel that never takes focus from the app you are working in.
+/// Borderless, always-on-top, click-through panel that never takes focus from the app you are working in.
 final class OverlayPanel: NSPanel {
-    init(clickThrough: Bool) {
+    init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -13,7 +13,7 @@ final class OverlayPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
-        ignoresMouseEvents = clickThrough
+        ignoresMouseEvents = true
         sharingType = OverlayStyle.hiddenFromScreenCapture ? .none : .readOnly
     }
 
@@ -21,14 +21,15 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The rectangle, which takes mouse events only while the Hold to Drag binding is held, plus the draggable label tab.
+/// The rectangle. It passes clicks through except in an invisible grab band straddling its border, which the mouse
+/// (not the pen) can drag it by, or anywhere in it while the Hold to Drag binding is held.
 @MainActor
 final class OverlayController {
-    private let rectPanel = OverlayPanel(clickThrough: true)
-    private let tabPanel = OverlayPanel(clickThrough: false)
+    private let panel = OverlayPanel()
     private let rectView: RectView
-    private let tabView: TabView
     private var pointerPoll: Timer?
+    /// The pointer last moved with the pen rather than the mouse.
+    private var penIsPointer = false
 
     /// The plugin's Hold to Drag binding is held.
     var dragHeld = false {
@@ -37,14 +38,22 @@ final class OverlayController {
 
     init(onDrag: @escaping (NSRect) -> Void) {
         rectView = RectView(onDrag: onDrag)
-        rectPanel.contentView = rectView
-        tabView = TabView(onDrag: onDrag)
-        tabPanel.contentView = tabView
+        panel.contentView = rectView
+
+        // OTD marks the pen's mouse events as tablet events.
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let track: (NSEvent) -> Void = { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.penIsPointer = event.subtype == .tabletPoint || event.subtype == .tabletProximity
+            }
+        }
+        NSEvent.addGlobalMonitorForEvents(matching: moves, handler: track)
+        NSEvent.addLocalMonitorForEvents(matching: moves) { track($0); return $0 }
     }
 
-    /// The click-through rectangle gets no mouse-moved events, so poll the pointer instead.
-    /// The rectangle is movable while Hold to Drag is held with the pointer inside it, and stays so until the mouse
-    /// is released so a drag survives letting go of the binding or outrunning the rectangle.
+    /// The click-through panel gets no mouse-moved events, so poll the pointer instead.
+    /// The rectangle stays movable until the mouse is released so a drag survives letting go of the binding or
+    /// outrunning the rectangle.
     private func setPointerPolling(_ on: Bool) {
         guard on != (pointerPoll != nil) else { return }
         pointerPoll?.invalidate()
@@ -58,38 +67,32 @@ final class OverlayController {
         pointerPoll = timer
     }
 
+    /// Only the mouse can use the grab band: in precision mode the pen is mapped inside the rectangle, so the band
+    /// would keep it from drawing near the rectangle's edges, and dragging with it would move the rectangle under the
+    /// pen and run away. The pen drags with Hold to Drag, which maps it to the whole display.
     private func updateMovable() {
         guard pointerPoll != nil, NSEvent.pressedMouseButtons == 0 else { return }
-        setMovable(dragHeld && rectPanel.frame.contains(NSEvent.mouseLocation))
+        let mouse = NSEvent.mouseLocation
+        let margin = OverlayStyle.grabMargin
+        let inBand = !penIsPointer && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
+        setMovable(panel.frame.contains(mouse) && (dragHeld || inBand))
     }
 
     private func setMovable(_ movable: Bool) {
         guard movable != rectView.movable else { return }
         rectView.movable = movable
-        rectPanel.ignoresMouseEvents = !movable
+        panel.ignoresMouseEvents = !movable
     }
 
-    func show(_ rect: NSRect, visible: Bool, showTab: Bool) {
+    func show(_ rect: NSRect, visible: Bool) {
         setPointerPolling(visible)
         guard visible else {
-            rectPanel.orderOut(nil)
-            tabPanel.orderOut(nil)
+            panel.orderOut(nil)
             return
         }
         rectView.rect = rect
-        tabView.rect = rect
-        rectPanel.setFrame(rect, display: true)
-        rectPanel.orderFrontRegardless()
-
-        guard showTab else {
-            tabPanel.orderOut(nil)
-            return
-        }
-        // Sit above the rectangle's top-left corner like Wacom's, or inside it at the top of a screen.
-        let size = tabView.fittingSize
-        let screenTop = (NSScreen.screens.first { $0.frame.intersects(rect) } ?? NSScreen.screens[0]).frame.maxY
-        let y = rect.maxY + size.height <= screenTop ? rect.maxY : rect.maxY - size.height
-        tabPanel.setFrame(NSRect(origin: NSPoint(x: rect.minX, y: y), size: size), display: true)
-        tabPanel.orderFrontRegardless()
+        let margin = OverlayStyle.grabMargin
+        panel.setFrame(rect.insetBy(dx: -margin, dy: -margin), display: true)
+        panel.orderFrontRegardless()
     }
 }

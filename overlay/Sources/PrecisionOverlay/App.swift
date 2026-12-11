@@ -24,16 +24,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var toggleItem: NSMenuItem!
     private var areaItems: [NSMenuItem] = []
-    private var tabItem: NSMenuItem!
 
     private var active: Bool {
         didSet { defaults.set(active, forKey: "active"); stateChanged() }
     }
     private var fraction: CGFloat {
         didSet { defaults.set(Double(fraction), forKey: "fraction") }
-    }
-    private var showTab: Bool {
-        didSet { defaults.set(showTab, forKey: "showTab"); stateChanged() }
     }
     private var rect: NSRect {
         didSet { defaults.set(NSStringFromRect(rect), forKey: "rect") }
@@ -43,7 +39,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         active = defaults.object(forKey: "active") as? Bool ?? true
         fraction = CGFloat(defaults.object(forKey: "fraction") as? Double ?? 1.0 / 2)
         rect = defaults.string(forKey: "rect").map(NSRectFromString) ?? .zero
-        showTab = defaults.bool(forKey: "showTab")
         super.init()
     }
 
@@ -87,8 +82,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         menu.addItem(withTitle: "Area", action: nil, keyEquivalent: "").submenu = areaMenu
 
-        tabItem = menu.addItem(withTitle: "Show Label Tab", action: #selector(toggleTab), keyEquivalent: "")
-        tabItem.target = self
         let center = menu.addItem(withTitle: "Center on Screen", action: #selector(centerOnScreen), keyEquivalent: "")
         center.target = self
         menu.addItem(.separator())
@@ -97,7 +90,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleActive() { active.toggle() }
-    @objc private func toggleTab() { showTab.toggle() }
 
     @objc private func chooseArea(_ sender: NSMenuItem) {
         let center = NSPoint(x: rect.midX, y: rect.midY)
@@ -118,12 +110,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func stateChanged() {
         toggleItem.state = active ? .on : .off
-        tabItem.state = showTab ? .on : .off
         statusItem.button?.appearsDisabled = !active
         for item in areaItems {
             item.state = abs(Self.areaFractions[item.tag].value - fraction) < 0.001 ? .on : .off
         }
-        overlay.show(rect, visible: active, showTab: showTab)
+        overlay.show(rect, visible: active)
         sendState()
     }
 
