@@ -35,7 +35,6 @@ class DragView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         dragStart = (NSEvent.mouseLocation, rect)
-        NSCursor.closedHand.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -45,15 +44,13 @@ class DragView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard dragStart != nil else { return }
         dragStart = nil
-        NSCursor.openHand.set()
     }
 }
 
 /// The rectangle itself; it only receives mouse events while Command is held, so Cmd-drag moves it.
 final class RectView: DragView {
-    /// Command is held: highlight the border and show the hand cursor over the rectangle.
+    /// Command is held: highlight the border to show the rectangle can be dragged.
     var movable = false {
         didSet { needsDisplay = true }
     }
@@ -67,19 +64,6 @@ final class RectView: DragView {
         (movable ? OverlayStyle.movableBorderColor : OverlayStyle.borderColor).setStroke()
         border.stroke()
     }
-
-    // The overlay app is never active, so cursor rects don't apply; set the cursor on mouse movement instead.
-    // Movement only reaches this view while Command is held.
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { NSCursor.openHand.set() }
-    override func mouseMoved(with event: NSEvent) { NSCursor.openHand.set() }
-    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
 }
 
 /// The label tab; dragging it moves the precision rectangle.
@@ -106,6 +90,4 @@ final class TabView: DragView {
             at: NSPoint(x: OverlayStyle.tabPadding.width, y: OverlayStyle.tabPadding.height),
             withAttributes: Self.attributes)
     }
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 }

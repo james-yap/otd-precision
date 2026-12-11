@@ -19,7 +19,7 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Using it
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
-- Drag the "Precision mode" tab, or Cmd-drag anywhere inside the rectangle, to move it. Holding Cmd highlights the border and shows a hand cursor over the rectangle. Otherwise the overlay passes clicks through.
+- Drag the "Precision mode" tab, or Cmd-drag anywhere inside the rectangle, to move it. Holding Cmd highlights the border. Otherwise the overlay passes clicks through.
 - Quitting the overlay turns precision mode off.
 - Appearance lives in `OverlayStyle` in `overlay/Sources/PrecisionOverlay/RectView.swift`.
 
