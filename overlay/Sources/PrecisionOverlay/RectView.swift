@@ -9,6 +9,9 @@ enum OverlayStyle {
     /// Border while Command is held and the rectangle can be dragged.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
+    /// Border while the rectangle is being dragged.
+    static let draggingBorderColor = NSColor.systemOrange
+    static let draggingBorderWidth: CGFloat = 5
     static let label = "Precision mode"
     static let labelFont = NSFont.systemFont(ofSize: 11)
     static let labelColor = NSColor.black
@@ -22,7 +25,10 @@ enum OverlayStyle {
 class DragView: NSView {
     var rect = NSRect.zero
     private let onDrag: (NSRect) -> Void
-    private var dragStart: (mouse: NSPoint, rect: NSRect)?
+    private var dragStart: (mouse: NSPoint, rect: NSRect)? {
+        didSet { if (dragStart == nil) != (oldValue == nil) { needsDisplay = true } }
+    }
+    var isDragging: Bool { dragStart != nil }
 
     init(onDrag: @escaping (NSRect) -> Void) {
         self.onDrag = onDrag
@@ -58,10 +64,13 @@ final class RectView: DragView {
     override func draw(_ dirtyRect: NSRect) {
         OverlayStyle.fillColor.setFill()
         bounds.fill()
-        let width = movable ? OverlayStyle.movableBorderWidth : OverlayStyle.borderWidth
+        let (width, color) =
+            isDragging ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor)
+            : movable ? (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor)
+            : (OverlayStyle.borderWidth, OverlayStyle.borderColor)
         let border = NSBezierPath(rect: bounds.insetBy(dx: width / 2, dy: width / 2))
         border.lineWidth = width
-        (movable ? OverlayStyle.movableBorderColor : OverlayStyle.borderColor).setStroke()
+        color.setStroke()
         border.stroke()
     }
 }

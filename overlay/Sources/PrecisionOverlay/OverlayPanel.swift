@@ -38,7 +38,8 @@ final class OverlayController {
     }
 
     /// Watching Command with an event monitor needs Accessibility access, so poll the modifier state instead.
-    /// The rectangle stays clickable until the mouse is released so a Cmd-drag survives letting go of Command.
+    /// The rectangle is movable while Command is held with the pointer inside it, and stays so until the mouse
+    /// is released so a Cmd-drag survives letting go of Command or outrunning the rectangle.
     private func setCommandPolling(_ on: Bool) {
         guard on != (commandPoll != nil) else { return }
         commandPoll?.invalidate()
@@ -47,8 +48,9 @@ final class OverlayController {
         guard on else { return }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard NSEvent.pressedMouseButtons == 0 else { return }
-                self?.setMovable(NSEvent.modifierFlags.contains(.command))
+                guard let self, NSEvent.pressedMouseButtons == 0 else { return }
+                self.setMovable(
+                    NSEvent.modifierFlags.contains(.command) && self.rectPanel.frame.contains(NSEvent.mouseLocation))
             }
         }
         RunLoop.main.add(timer, forMode: .common)
