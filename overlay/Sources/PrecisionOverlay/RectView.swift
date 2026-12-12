@@ -3,8 +3,10 @@ import AppKit
 /// Everything about how the overlay looks.
 @MainActor
 enum OverlayStyle {
-    static let borderColor = NSColor.black.withAlphaComponent(0.75)
+    static let borderColor = NSColor.black.withAlphaComponent(0.5)
     static let borderWidth: CGFloat = 1
+    /// Length of each arm of the corner brackets drawn when the overlay is at rest.
+    static let cornerLength: CGFloat = 18
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
     /// How far the invisible grab band reaches on each side of the border; the mouse drags the rectangle from there.
     static let grabMargin: CGFloat = 16
@@ -74,13 +76,36 @@ final class RectView: NSView {
         let inner = bounds.insetBy(dx: OverlayStyle.grabMargin, dy: OverlayStyle.grabMargin)
         OverlayStyle.fillColor.setFill()
         inner.fill()
-        let (width, color) =
-            dragStart != nil ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor)
-            : movable ? (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor)
-            : (OverlayStyle.borderWidth, OverlayStyle.borderColor)
-        let border = NSBezierPath(rect: inner.insetBy(dx: width / 2, dy: width / 2))
+        let (width, color, fullBorder) =
+            dragStart != nil ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor, true)
+            : movable ? (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor, true)
+            : (OverlayStyle.borderWidth, OverlayStyle.borderColor, false)
+        let frame = inner.insetBy(dx: width / 2, dy: width / 2)
+        let border = fullBorder ? NSBezierPath(rect: frame) : cornerBrackets(in: frame)
         border.lineWidth = width
         color.setStroke()
         border.stroke()
+    }
+
+    private func cornerBrackets(in rect: NSRect) -> NSBezierPath {
+        let len = min(OverlayStyle.cornerLength, rect.width / 4, rect.height / 4)
+        let path = NSBezierPath()
+        // Bottom-left
+        path.move(to: NSPoint(x: rect.minX, y: rect.minY + len))
+        path.line(to: NSPoint(x: rect.minX, y: rect.minY))
+        path.line(to: NSPoint(x: rect.minX + len, y: rect.minY))
+        // Bottom-right
+        path.move(to: NSPoint(x: rect.maxX - len, y: rect.minY))
+        path.line(to: NSPoint(x: rect.maxX, y: rect.minY))
+        path.line(to: NSPoint(x: rect.maxX, y: rect.minY + len))
+        // Top-right
+        path.move(to: NSPoint(x: rect.maxX, y: rect.maxY - len))
+        path.line(to: NSPoint(x: rect.maxX, y: rect.maxY))
+        path.line(to: NSPoint(x: rect.maxX - len, y: rect.maxY))
+        // Top-left
+        path.move(to: NSPoint(x: rect.minX + len, y: rect.maxY))
+        path.line(to: NSPoint(x: rect.minX, y: rect.maxY))
+        path.line(to: NSPoint(x: rect.minX, y: rect.maxY - len))
+        return path
     }
 }
