@@ -23,9 +23,9 @@ final class OverlayPanel: NSPanel {
 }
 
 /// The rectangle. It stays click-through to scrolling and other events by intercepting only left-mouse drags via an
-/// event tap when armed: either after hovering in the grab band around the border with the mouse, or immediately
-/// anywhere inside the rectangle while Hold to Drag is held. Falls back to toggling `ignoresMouseEvents` if
-/// Accessibility permission has not been granted yet.
+/// event tap when armed: either after hovering a corner tab with the mouse, or immediately anywhere inside the
+/// rectangle while Hold to Drag is held. Falls back to toggling `ignoresMouseEvents` if Accessibility permission has
+/// not been granted yet.
 @MainActor
 final class OverlayController {
     private let panel = OverlayPanel()
@@ -33,8 +33,8 @@ final class OverlayController {
     private var pointerPoll: Timer?
     private var dragTap: CFMachPort?
     private var tapRetryTimer: Timer?
-    /// Monotonic uptime when the mouse entered the grab band; nil while outside.
-    private var bandEnteredAt: TimeInterval?
+    /// Monotonic uptime when the mouse entered a corner tab; nil while outside.
+    private var cornerEnteredAt: TimeInterval?
     /// The pointer last moved with the pen rather than the mouse.
     private var penIsPointer = false
 
@@ -101,7 +101,7 @@ final class OverlayController {
             let isPen = isTabletEvent(event)
             if isPen { penIsPointer = true }
             guard canGrab(at: mouse, isPen: isPen || penIsPointer) else {
-                bandEnteredAt = nil
+                cornerEnteredAt = nil
                 setMovable(false)
                 return false
             }
@@ -116,7 +116,7 @@ final class OverlayController {
             guard rectView.isDragging else { return false }
             rectView.endDrag()
             if !canGrab(at: appKitPoint(from: event.location), isPen: penIsPointer) {
-                bandEnteredAt = nil
+                cornerEnteredAt = nil
                 setMovable(false)
             }
             return true
@@ -132,7 +132,7 @@ final class OverlayController {
         guard on != (pointerPoll != nil) else { return }
         pointerPoll?.invalidate()
         pointerPoll = nil
-        bandEnteredAt = nil
+        cornerEnteredAt = nil
         rectView.endDrag()
         setMovable(false)
         guard on else { return }
@@ -143,26 +143,32 @@ final class OverlayController {
         pointerPoll = timer
     }
 
-    /// Only the mouse can use the grab band: in precision mode the pen is mapped inside the rectangle, so the band
-    /// would keep it from drawing near the rectangle's edges, and dragging with it would move the rectangle under the
-    /// pen and run away. The pen drags with Hold to Drag, which maps it to the whole display.
+    /// Only the mouse can use the corner tabs: in precision mode the pen is mapped inside the rectangle, so grabbing
+    /// corners would keep it from drawing near them, and dragging with it would move the rectangle under the pen and
+    /// run away. The pen drags with Hold to Drag, which maps it to the whole display.
     private func updateMovable() {
         guard pointerPoll != nil, !rectView.isDragging, NSEvent.pressedMouseButtons == 0 else { return }
         let mouse = NSEvent.mouseLocation
         let inPanel = panel.frame.contains(mouse)
-        let margin = OverlayStyle.grabMargin
-        let inBand = inPanel && !penIsPointer && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
+        let inCorner = !penIsPointer && inCornerTab(mouse)
         let now = ProcessInfo.processInfo.systemUptime
-        bandEnteredAt = inBand ? (bandEnteredAt ?? now) : nil
-        let bandArmed = bandEnteredAt.map { now - $0 >= OverlayStyle.hoverDelay } ?? false
-        setMovable((inPanel && dragHeld) || bandArmed)
+        cornerEnteredAt = inCorner ? (cornerEnteredAt ?? now) : nil
+        let cornerArmed = cornerEnteredAt.map { now - $0 >= OverlayStyle.hoverDelay } ?? false
+        setMovable((inPanel && dragHeld) || cornerArmed)
     }
 
     private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {
         guard panel.frame.contains(mouse) else { return false }
         if dragHeld { return true }
-        let margin = OverlayStyle.grabMargin
-        return !isPen && !rectView.rect.insetBy(dx: margin, dy: margin).contains(mouse)
+        return !isPen && inCornerTab(mouse)
+    }
+
+    private func inCornerTab(_ point: NSPoint) -> Bool {
+        guard panel.frame.contains(point) else { return false }
+        let r = rectView.rect
+        let len = min(OverlayStyle.cornerLength, r.width / 4, r.height / 4)
+        return (point.x <= r.minX + len || point.x >= r.maxX - len)
+            && (point.y <= r.minY + len || point.y >= r.maxY - len)
     }
 
     private func setMovable(_ movable: Bool) {

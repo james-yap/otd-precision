@@ -3,16 +3,16 @@ import AppKit
 /// Everything about how the overlay looks.
 @MainActor
 enum OverlayStyle {
-    static let borderColor = NSColor.black.withAlphaComponent(0.5)
-    static let borderWidth: CGFloat = 1
+    static let borderColor = NSColor.black.withAlphaComponent(0.85)
+    static let borderWidth: CGFloat = 3
     /// Length of each arm of the corner brackets drawn when the overlay is at rest.
-    static let cornerLength: CGFloat = 18
+    static let cornerLength: CGFloat = 24
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
-    /// How far the invisible grab band reaches on each side of the border; the mouse drags the rectangle from there.
+    /// How far the invisible grab zone reaches outside each corner tab; the mouse drags the rectangle from there.
     static let grabMargin: CGFloat = 16
-    /// How long the mouse must stay in the grab band before the border highlights and accepts drags.
+    /// How long the mouse must stay over a corner tab before the border highlights and accepts drags.
     static let hoverDelay: TimeInterval = 0.2
-    /// Border while the rectangle can be dragged: the pointer is in the grab band, or Hold to Drag is held over it.
+    /// Border while the rectangle can be dragged: the pointer is over a corner tab, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
     /// Border while the rectangle is being dragged.
