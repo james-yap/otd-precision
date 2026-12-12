@@ -37,8 +37,6 @@ final class OverlayController {
     private var pointerPoll: Timer?
     private var dragTap: CFMachPort?
     private var tapRetryTimer: Timer?
-    /// Monotonic uptime when the mouse entered a corner tab; nil while outside.
-    private var cornerEnteredAt: TimeInterval?
     /// The pointer last moved with the pen rather than the mouse.
     private var penIsPointer = false
 
@@ -110,7 +108,6 @@ final class OverlayController {
             let isPen = isTabletEvent(event)
             if isPen { penIsPointer = true }
             guard canGrab(at: mouse, isPen: isPen || penIsPointer) else {
-                cornerEnteredAt = nil
                 setMovable(false)
                 return false
             }
@@ -125,7 +122,6 @@ final class OverlayController {
             guard rectView.isDragging else { return false }
             rectView.endDrag()
             if !canGrab(at: appKitPoint(from: event.location), isPen: penIsPointer) {
-                cornerEnteredAt = nil
                 setMovable(false)
             }
             syncPanels()
@@ -142,7 +138,6 @@ final class OverlayController {
         guard on != (pointerPoll != nil) else { return }
         pointerPoll?.invalidate()
         pointerPoll = nil
-        cornerEnteredAt = nil
         rectView.endDrag()
         setMovable(false)
         guard on else { return }
@@ -162,13 +157,7 @@ final class OverlayController {
     /// run away. The pen drags with Hold to Drag, which maps it to the whole display.
     private func updateMovable() {
         guard pointerPoll != nil, !rectView.isDragging, NSEvent.pressedMouseButtons == 0 else { return }
-        let mouse = NSEvent.mouseLocation
-        let inPanel = hitFrame.contains(mouse)
-        let inCorner = !penIsPointer && inCornerTab(mouse)
-        let now = ProcessInfo.processInfo.systemUptime
-        cornerEnteredAt = inCorner ? (cornerEnteredAt ?? now) : nil
-        let cornerArmed = cornerEnteredAt.map { now - $0 >= OverlayStyle.hoverDelay } ?? false
-        setMovable((inPanel && dragHeld) || cornerArmed)
+        setMovable(canGrab(at: NSEvent.mouseLocation, isPen: penIsPointer))
     }
 
     private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {

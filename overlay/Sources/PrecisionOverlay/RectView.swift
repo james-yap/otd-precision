@@ -7,11 +7,11 @@ enum OverlayStyle {
     static let borderWidth: CGFloat = 3
     /// Length of each arm of the corner brackets drawn when the overlay is at rest.
     static let cornerLength: CGFloat = 24
+    /// Frosted glass material used for the corner brackets at rest.
+    static let cornerMaterial: NSVisualEffectView.Material = .hudWindow
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
     /// How far the invisible grab zone reaches outside each corner tab; the mouse drags the rectangle from there.
     static let grabMargin: CGFloat = 16
-    /// How long the mouse must stay over a corner tab before the border highlights and accepts drags.
-    static let hoverDelay: TimeInterval = 0.2
     /// Border while the rectangle can be dragged: the pointer is over a corner tab, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
@@ -103,40 +103,56 @@ enum OverlayCorner: CaseIterable {
 }
 
 /// A single L-shaped corner bracket, hosted in its own tiny click-through panel so nothing sits over the content at rest.
-final class CornerView: NSView {
+final class CornerView: NSVisualEffectView {
     private let corner: OverlayCorner
+    private var maskedSize = NSSize.zero
 
     init(corner: OverlayCorner) {
         self.corner = corner
         super.init(frame: .zero)
+        material = OverlayStyle.cornerMaterial
+        blendingMode = .behindWindow
+        state = .active
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func draw(_ dirtyRect: NSRect) {
+    override func layout() {
+        super.layout()
+        guard bounds.size != maskedSize else { return }
+        maskedSize = bounds.size
+        maskImage = makeMaskImage()
+    }
+
+    private func makeMaskImage() -> NSImage? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let corner = self.corner
         let width = OverlayStyle.borderWidth
-        let half = width / 2
-        let path = NSBezierPath()
-        switch corner {
-        case .bottomLeft:
-            path.move(to: NSPoint(x: half, y: bounds.maxY))
-            path.line(to: NSPoint(x: half, y: half))
-            path.line(to: NSPoint(x: bounds.maxX, y: half))
-        case .bottomRight:
-            path.move(to: NSPoint(x: bounds.minX, y: half))
-            path.line(to: NSPoint(x: bounds.maxX - half, y: half))
-            path.line(to: NSPoint(x: bounds.maxX - half, y: bounds.maxY))
-        case .topRight:
-            path.move(to: NSPoint(x: bounds.maxX - half, y: bounds.minY))
-            path.line(to: NSPoint(x: bounds.maxX - half, y: bounds.maxY - half))
-            path.line(to: NSPoint(x: bounds.minX, y: bounds.maxY - half))
-        case .topLeft:
-            path.move(to: NSPoint(x: bounds.maxX, y: bounds.maxY - half))
-            path.line(to: NSPoint(x: half, y: bounds.maxY - half))
-            path.line(to: NSPoint(x: half, y: bounds.minY))
+        return NSImage(size: bounds.size, flipped: false) { rect in
+            let half = width / 2
+            let path = NSBezierPath()
+            switch corner {
+            case .bottomLeft:
+                path.move(to: NSPoint(x: half, y: rect.maxY))
+                path.line(to: NSPoint(x: half, y: half))
+                path.line(to: NSPoint(x: rect.maxX, y: half))
+            case .bottomRight:
+                path.move(to: NSPoint(x: rect.minX, y: half))
+                path.line(to: NSPoint(x: rect.maxX - half, y: half))
+                path.line(to: NSPoint(x: rect.maxX - half, y: rect.maxY))
+            case .topRight:
+                path.move(to: NSPoint(x: rect.maxX - half, y: rect.minY))
+                path.line(to: NSPoint(x: rect.maxX - half, y: rect.maxY - half))
+                path.line(to: NSPoint(x: rect.minX, y: rect.maxY - half))
+            case .topLeft:
+                path.move(to: NSPoint(x: rect.maxX, y: rect.maxY - half))
+                path.line(to: NSPoint(x: half, y: rect.maxY - half))
+                path.line(to: NSPoint(x: half, y: rect.minY))
+            }
+            path.lineWidth = width
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
         }
-        path.lineWidth = width
-        OverlayStyle.borderColor.setStroke()
-        path.stroke()
     }
 }
