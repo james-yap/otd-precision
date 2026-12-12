@@ -15,6 +15,8 @@ final class OverlayPanel: NSPanel {
         isOpaque = false
         hasShadow = false
         ignoresMouseEvents = true
+        acceptsMouseMovedEvents = false
+        disableCursorRects()
         sharingType = OverlayStyle.hiddenFromScreenCapture ? .none : .readOnly
     }
 
@@ -22,14 +24,16 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The rectangle. It stays click-through to scrolling and other events by intercepting only left-mouse drags via an
-/// event tap when armed: either after hovering a corner tab with the mouse, or immediately anywhere inside the
-/// rectangle while Hold to Drag is held. Falls back to toggling `ignoresMouseEvents` if Accessibility permission has
-/// not been granted yet.
+/// The precision rectangle. At rest, only 4 tiny corner panels are on screen so nothing sits over the underlying
+/// app's content. Hovering a corner tab with the mouse (or holding Hold to Drag anywhere inside) reveals the full
+/// rectangle panel and arms left-mouse dragging via an event tap (falling back to `ignoresMouseEvents` without
+/// Accessibility permission).
 @MainActor
 final class OverlayController {
-    private let panel = OverlayPanel()
+    private let fullPanel = OverlayPanel()
+    private let cornerPanels: [(corner: OverlayCorner, panel: OverlayPanel)]
     private let rectView: RectView
+    private var visible = false
     private var pointerPoll: Timer?
     private var dragTap: CFMachPort?
     private var tapRetryTimer: Timer?
@@ -45,7 +49,12 @@ final class OverlayController {
 
     init(onDrag: @escaping (NSRect) -> Void) {
         rectView = RectView(onDrag: onDrag)
-        panel.contentView = rectView
+        fullPanel.contentView = rectView
+        cornerPanels = OverlayCorner.allCases.map { corner in
+            let panel = OverlayPanel()
+            panel.contentView = CornerView(corner: corner)
+            return (corner, panel)
+        }
 
         // OTD marks the pen's mouse events as tablet events.
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
@@ -86,7 +95,7 @@ final class OverlayController {
         ) else { return false }
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
         dragTap = tap
-        panel.ignoresMouseEvents = true
+        fullPanel.ignoresMouseEvents = true
         return true
     }
 
@@ -119,6 +128,7 @@ final class OverlayController {
                 cornerEnteredAt = nil
                 setMovable(false)
             }
+            syncPanels()
             return true
         default:
             return false
@@ -143,13 +153,17 @@ final class OverlayController {
         pointerPoll = timer
     }
 
+    private var hitFrame: NSRect {
+        rectView.rect.insetBy(dx: -OverlayStyle.grabMargin, dy: -OverlayStyle.grabMargin)
+    }
+
     /// Only the mouse can use the corner tabs: in precision mode the pen is mapped inside the rectangle, so grabbing
     /// corners would keep it from drawing near them, and dragging with it would move the rectangle under the pen and
     /// run away. The pen drags with Hold to Drag, which maps it to the whole display.
     private func updateMovable() {
         guard pointerPoll != nil, !rectView.isDragging, NSEvent.pressedMouseButtons == 0 else { return }
         let mouse = NSEvent.mouseLocation
-        let inPanel = panel.frame.contains(mouse)
+        let inPanel = hitFrame.contains(mouse)
         let inCorner = !penIsPointer && inCornerTab(mouse)
         let now = ProcessInfo.processInfo.systemUptime
         cornerEnteredAt = inCorner ? (cornerEnteredAt ?? now) : nil
@@ -158,13 +172,13 @@ final class OverlayController {
     }
 
     private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {
-        guard panel.frame.contains(mouse) else { return false }
+        guard hitFrame.contains(mouse) else { return false }
         if dragHeld { return true }
         return !isPen && inCornerTab(mouse)
     }
 
     private func inCornerTab(_ point: NSPoint) -> Bool {
-        guard panel.frame.contains(point) else { return false }
+        guard hitFrame.contains(point) else { return false }
         let r = rectView.rect
         let len = min(OverlayStyle.cornerLength, r.width / 4, r.height / 4)
         return (point.x <= r.minX + len || point.x >= r.maxX - len)
@@ -174,7 +188,19 @@ final class OverlayController {
     private func setMovable(_ movable: Bool) {
         guard movable != rectView.movable else { return }
         rectView.movable = movable
-        if dragTap == nil { panel.ignoresMouseEvents = !movable }
+        if dragTap == nil { fullPanel.ignoresMouseEvents = !movable }
+        syncPanels()
+    }
+
+    private func syncPanels() {
+        guard visible else { return }
+        if rectView.movable || rectView.isDragging {
+            fullPanel.orderFrontRegardless()
+            for item in cornerPanels { item.panel.orderOut(nil) }
+        } else {
+            for item in cornerPanels { item.panel.orderFrontRegardless() }
+            fullPanel.orderOut(nil)
+        }
     }
 
     private func appKitPoint(from cgPoint: CGPoint) -> NSPoint {
@@ -189,14 +215,18 @@ final class OverlayController {
     }
 
     func show(_ rect: NSRect, visible: Bool) {
+        self.visible = visible
         setPointerPolling(visible)
         guard visible else {
-            panel.orderOut(nil)
+            fullPanel.orderOut(nil)
+            for item in cornerPanels { item.panel.orderOut(nil) }
             return
         }
         rectView.rect = rect
-        let margin = OverlayStyle.grabMargin
-        panel.setFrame(rect.insetBy(dx: -margin, dy: -margin), display: true)
-        panel.orderFrontRegardless()
+        fullPanel.setFrame(hitFrame, display: true)
+        for item in cornerPanels {
+            item.panel.setFrame(item.corner.frame(in: rect), display: true)
+        }
+        syncPanels()
     }
 }
