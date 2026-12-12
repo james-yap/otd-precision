@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 
 /// Borderless, always-on-top, click-through panel that never takes focus from the app you are working in.
 final class OverlayPanel: NSPanel {
@@ -26,17 +25,14 @@ final class OverlayPanel: NSPanel {
 
 /// The precision rectangle. At rest, only 4 tiny corner panels are on screen so nothing sits over the underlying
 /// app's content. Hovering a corner tab with the mouse (or holding Hold to Drag anywhere inside) reveals the full
-/// rectangle panel and arms left-mouse dragging via an event tap (falling back to `ignoresMouseEvents` without
-/// Accessibility permission).
+/// rectangle panel so it can be dragged.
 @MainActor
 final class OverlayController {
     private let fullPanel = OverlayPanel()
     private let cornerPanels: [(corner: OverlayCorner, panel: OverlayPanel)]
-    private let rectView: RectView
+    private var rectView: RectView!
     private var visible = false
-    private var pointerPoll: Timer?
-    private var dragTap: CFMachPort?
-    private var tapRetryTimer: Timer?
+    private var movable = false
     /// The pointer last moved with the pen rather than the mouse.
     private var penIsPointer = false
 
@@ -46,128 +42,52 @@ final class OverlayController {
     }
 
     init(onDrag: @escaping (NSRect) -> Void) {
-        rectView = RectView(onDrag: onDrag)
-        fullPanel.contentView = rectView
         cornerPanels = OverlayCorner.allCases.map { corner in
             let panel = OverlayPanel()
             panel.contentView = CornerView(corner: corner)
             return (corner, panel)
         }
+        rectView = RectView(
+            onDrag: onDrag,
+            onDragEnd: { [weak self] in self?.updateMovable(ignoreButtons: true) },
+            onPointerMoved: { [weak self] in self?.updateMovable() }
+        )
+        fullPanel.contentView = rectView
+        fullPanel.acceptsMouseMovedEvents = true
 
         // OTD marks the pen's mouse events as tablet events.
-        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let events: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp,
+        ]
         let track: (NSEvent) -> Void = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.penIsPointer = event.subtype == .tabletPoint || event.subtype == .tabletProximity
+                guard let self else { return }
+                if event.type != .leftMouseUp {
+                    self.penIsPointer = event.subtype == .tabletPoint || event.subtype == .tabletProximity
+                }
+                self.updateMovable(ignoreButtons: event.type == .leftMouseUp)
             }
         }
-        NSEvent.addGlobalMonitorForEvents(matching: moves, handler: track)
-        NSEvent.addLocalMonitorForEvents(matching: moves) { track($0); return $0 }
-
-        startDragTap()
-    }
-
-    private func startDragTap() {
-        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        guard !installDragTap() else { return }
-        tapRetryTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.installDragTap() else { return }
-                self.tapRetryTimer?.invalidate()
-                self.tapRetryTimer = nil
-            }
-        }
-    }
-
-    private func installDragTap() -> Bool {
-        let types: [CGEventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
-        let mask = types.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
-            callback: { _, type, event, refcon in
-                let controller = Unmanaged<OverlayController>.fromOpaque(refcon!).takeUnretainedValue()
-                let consumed = MainActor.assumeIsolated { controller.handleTap(type, event) }
-                return consumed ? nil : Unmanaged.passUnretained(event)
-            },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return false }
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-        dragTap = tap
-        fullPanel.ignoresMouseEvents = true
-        return true
-    }
-
-    private func handleTap(_ type: CGEventType, _ event: CGEvent) -> Bool {
-        switch type {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            if let dragTap { CGEvent.tapEnable(tap: dragTap, enable: true) }
-            return false
-        case .leftMouseDown:
-            guard pointerPoll != nil, rectView.movable || dragHeld else { return false }
-            let mouse = appKitPoint(from: event.location)
-            let isPen = isTabletEvent(event)
-            if isPen { penIsPointer = true }
-            guard canGrab(at: mouse, isPen: isPen || penIsPointer) else {
-                setMovable(false)
-                return false
-            }
-            setMovable(true)
-            rectView.beginDrag(at: mouse)
-            return true
-        case .leftMouseDragged:
-            guard rectView.isDragging else { return false }
-            rectView.continueDrag(to: appKitPoint(from: event.location))
-            return true
-        case .leftMouseUp:
-            guard rectView.isDragging else { return false }
-            rectView.endDrag()
-            if !canGrab(at: appKitPoint(from: event.location), isPen: penIsPointer) {
-                setMovable(false)
-            }
-            syncPanels()
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// The click-through panel gets no mouse-moved events, so poll the pointer instead.
-    /// The rectangle stays movable until the mouse is released so a drag survives letting go of the binding or
-    /// outrunning the rectangle.
-    private func setPointerPolling(_ on: Bool) {
-        guard on != (pointerPoll != nil) else { return }
-        pointerPoll?.invalidate()
-        pointerPoll = nil
-        rectView.endDrag()
-        setMovable(false)
-        guard on else { return }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateMovable() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        pointerPoll = timer
-    }
-
-    private var hitFrame: NSRect {
-        rectView.rect.insetBy(dx: -OverlayStyle.grabMargin, dy: -OverlayStyle.grabMargin)
+        NSEvent.addGlobalMonitorForEvents(matching: events, handler: track)
+        NSEvent.addLocalMonitorForEvents(matching: events) { track($0); return $0 }
     }
 
     /// Only the mouse can use the corner tabs: in precision mode the pen is mapped inside the rectangle, so grabbing
     /// corners would keep it from drawing near them, and dragging with it would move the rectangle under the pen and
     /// run away. The pen drags with Hold to Drag, which maps it to the whole display.
-    private func updateMovable() {
-        guard pointerPoll != nil, !rectView.isDragging, NSEvent.pressedMouseButtons == 0 else { return }
+    private func updateMovable(ignoreButtons: Bool = false) {
+        guard visible, !rectView.isDragging else { return }
+        guard ignoreButtons || NSEvent.pressedMouseButtons == 0 else { return }
         setMovable(canGrab(at: NSEvent.mouseLocation, isPen: penIsPointer))
     }
 
     private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {
-        guard hitFrame.contains(mouse) else { return false }
+        guard rectView.rect.contains(mouse) else { return false }
         if dragHeld { return true }
         return !isPen && inCornerTab(mouse)
     }
 
     private func inCornerTab(_ point: NSPoint) -> Bool {
-        guard hitFrame.contains(point) else { return false }
         let r = rectView.rect
         let len = min(OverlayStyle.cornerLength, r.width / 4, r.height / 4)
         return (point.x <= r.minX + len || point.x >= r.maxX - len)
@@ -175,15 +95,15 @@ final class OverlayController {
     }
 
     private func setMovable(_ movable: Bool) {
-        guard movable != rectView.movable else { return }
-        rectView.movable = movable
-        if dragTap == nil { fullPanel.ignoresMouseEvents = !movable }
+        guard movable != self.movable else { return }
+        self.movable = movable
+        fullPanel.ignoresMouseEvents = !movable
         syncPanels()
     }
 
     private func syncPanels() {
         guard visible else { return }
-        if rectView.movable || rectView.isDragging {
+        if movable || rectView.isDragging {
             fullPanel.orderFrontRegardless()
             for item in cornerPanels { item.panel.orderOut(nil) }
         } else {
@@ -192,30 +112,21 @@ final class OverlayController {
         }
     }
 
-    private func appKitPoint(from cgPoint: CGPoint) -> NSPoint {
-        guard let mainHeight = NSScreen.screens.first?.frame.height else { return NSEvent.mouseLocation }
-        return NSPoint(x: cgPoint.x, y: mainHeight - cgPoint.y)
-    }
-
-    private func isTabletEvent(_ event: CGEvent) -> Bool {
-        let subtype = event.getIntegerValueField(.mouseEventSubtype)
-        return subtype == Int64(CGEventMouseSubtype.tabletPoint.rawValue)
-            || subtype == Int64(CGEventMouseSubtype.tabletProximity.rawValue)
-    }
-
     func show(_ rect: NSRect, visible: Bool) {
         self.visible = visible
-        setPointerPolling(visible)
         guard visible else {
+            rectView.endDrag()
+            setMovable(false)
             fullPanel.orderOut(nil)
             for item in cornerPanels { item.panel.orderOut(nil) }
             return
         }
         rectView.rect = rect
-        fullPanel.setFrame(hitFrame, display: true)
+        fullPanel.setFrame(rect, display: true)
         for item in cornerPanels {
             item.panel.setFrame(item.corner.frame(in: rect), display: true)
         }
+        updateMovable()
         syncPanels()
     }
 }

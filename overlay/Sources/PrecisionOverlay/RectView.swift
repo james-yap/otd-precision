@@ -3,15 +3,14 @@ import AppKit
 /// Everything about how the overlay looks.
 @MainActor
 enum OverlayStyle {
-    static let borderColor = NSColor.black.withAlphaComponent(0.85)
-    static let borderWidth: CGFloat = 3
+    /// Dual-tone corner bracket colors: light outer line + dark inner line so the corners stay visible on any background.
+    static let cornerOuterColor = NSColor.white.withAlphaComponent(0.9)
+    static let cornerInnerColor = NSColor.black.withAlphaComponent(0.85)
+    /// Width of each stroke in the dual-tone corner bracket (total thickness is `2 * cornerStrokeWidth`).
+    static let cornerStrokeWidth: CGFloat = 1
     /// Length of each arm of the corner brackets drawn when the overlay is at rest.
     static let cornerLength: CGFloat = 24
-    /// Frosted glass material used for the corner brackets at rest.
-    static let cornerMaterial: NSVisualEffectView.Material = .hudWindow
     static let fillColor = NSColor.white.withAlphaComponent(0.0)
-    /// How far the invisible grab zone reaches outside each corner tab; the mouse drags the rectangle from there.
-    static let grabMargin: CGFloat = 16
     /// Border while the rectangle can be dragged: the pointer is over a corner tab, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
@@ -22,24 +21,26 @@ enum OverlayStyle {
     static let hiddenFromScreenCapture = false
 }
 
-/// The rectangle, drawn `OverlayStyle.grabMargin` inside the view so the grab band around it frames the border.
-/// Normally driven by `OverlayController`'s event tap so the panel stays click-through to scrolling; the AppKit mouse
-/// overrides serve as a fallback when Accessibility permission has not been granted.
+/// The precision rectangle shown while movable or being dragged.
 final class RectView: NSView {
     /// The precision rectangle in screen coordinates.
     var rect = NSRect.zero
-    /// The rectangle can be dragged: highlight the border.
-    var movable = false {
-        didSet { needsDisplay = true }
-    }
     var isDragging: Bool { dragStart != nil }
     private let onDrag: (NSRect) -> Void
+    private let onDragEnd: () -> Void
+    private let onPointerMoved: () -> Void
     private var dragStart: (mouse: NSPoint, rect: NSRect)? {
         didSet { if (dragStart == nil) != (oldValue == nil) { needsDisplay = true } }
     }
 
-    init(onDrag: @escaping (NSRect) -> Void) {
+    init(
+        onDrag: @escaping (NSRect) -> Void,
+        onDragEnd: @escaping () -> Void,
+        onPointerMoved: @escaping () -> Void
+    ) {
         self.onDrag = onDrag
+        self.onDragEnd = onDragEnd
+        self.onPointerMoved = onPointerMoved
         super.init(frame: .zero)
     }
 
@@ -47,40 +48,51 @@ final class RectView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func beginDrag(at mouse: NSPoint) {
-        dragStart = (mouse, rect)
-    }
-
-    func continueDrag(to mouse: NSPoint) {
-        guard let start = dragStart else { return }
-        onDrag(start.rect.offsetBy(dx: mouse.x - start.mouse.x, dy: mouse.y - start.mouse.y))
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
     }
 
     func endDrag() {
         dragStart = nil
     }
 
+    override func mouseMoved(with event: NSEvent) {
+        onPointerMoved()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onPointerMoved()
+    }
+
     override func mouseDown(with event: NSEvent) {
-        beginDrag(at: NSEvent.mouseLocation)
+        dragStart = (NSEvent.mouseLocation, rect)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        continueDrag(to: NSEvent.mouseLocation)
+        guard let start = dragStart else { return }
+        let mouse = NSEvent.mouseLocation
+        onDrag(start.rect.offsetBy(dx: mouse.x - start.mouse.x, dy: mouse.y - start.mouse.y))
     }
 
     override func mouseUp(with event: NSEvent) {
-        endDrag()
+        guard dragStart != nil else { return }
+        dragStart = nil
+        onDragEnd()
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let inner = bounds.insetBy(dx: OverlayStyle.grabMargin, dy: OverlayStyle.grabMargin)
         OverlayStyle.fillColor.setFill()
-        inner.fill()
-        let (width, color) =
-            dragStart != nil ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor)
-            : movable ? (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor)
-            : (OverlayStyle.borderWidth, OverlayStyle.borderColor)
-        let border = NSBezierPath(rect: inner.insetBy(dx: width / 2, dy: width / 2))
+        bounds.fill()
+        let (width, color) = dragStart != nil
+            ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor)
+            : (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor)
+        let border = NSBezierPath(rect: bounds.insetBy(dx: width / 2, dy: width / 2))
         border.lineWidth = width
         color.setStroke()
         border.stroke()
@@ -102,57 +114,45 @@ enum OverlayCorner: CaseIterable {
     }
 }
 
-/// A single L-shaped corner bracket, hosted in its own tiny click-through panel so nothing sits over the content at rest.
-final class CornerView: NSVisualEffectView {
+/// A single dual-tone L-shaped corner bracket, hosted in its own tiny click-through panel at rest.
+final class CornerView: NSView {
     private let corner: OverlayCorner
-    private var maskedSize = NSSize.zero
 
     init(corner: OverlayCorner) {
         self.corner = corner
         super.init(frame: .zero)
-        material = OverlayStyle.cornerMaterial
-        blendingMode = .behindWindow
-        state = .active
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func layout() {
-        super.layout()
-        guard bounds.size != maskedSize else { return }
-        maskedSize = bounds.size
-        maskImage = makeMaskImage()
+    override func draw(_ dirtyRect: NSRect) {
+        let w = OverlayStyle.cornerStrokeWidth
+        strokeBracket(inset: w / 2, width: w, color: OverlayStyle.cornerOuterColor)
+        strokeBracket(inset: w * 1.5, width: w, color: OverlayStyle.cornerInnerColor)
     }
 
-    private func makeMaskImage() -> NSImage? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let corner = self.corner
-        let width = OverlayStyle.borderWidth
-        return NSImage(size: bounds.size, flipped: false) { rect in
-            let half = width / 2
-            let path = NSBezierPath()
-            switch corner {
-            case .bottomLeft:
-                path.move(to: NSPoint(x: half, y: rect.maxY))
-                path.line(to: NSPoint(x: half, y: half))
-                path.line(to: NSPoint(x: rect.maxX, y: half))
-            case .bottomRight:
-                path.move(to: NSPoint(x: rect.minX, y: half))
-                path.line(to: NSPoint(x: rect.maxX - half, y: half))
-                path.line(to: NSPoint(x: rect.maxX - half, y: rect.maxY))
-            case .topRight:
-                path.move(to: NSPoint(x: rect.maxX - half, y: rect.minY))
-                path.line(to: NSPoint(x: rect.maxX - half, y: rect.maxY - half))
-                path.line(to: NSPoint(x: rect.minX, y: rect.maxY - half))
-            case .topLeft:
-                path.move(to: NSPoint(x: rect.maxX, y: rect.maxY - half))
-                path.line(to: NSPoint(x: half, y: rect.maxY - half))
-                path.line(to: NSPoint(x: half, y: rect.minY))
-            }
-            path.lineWidth = width
-            NSColor.black.setStroke()
-            path.stroke()
-            return true
+    private func strokeBracket(inset: CGFloat, width: CGFloat, color: NSColor) {
+        let path = NSBezierPath()
+        switch corner {
+        case .bottomLeft:
+            path.move(to: NSPoint(x: inset, y: bounds.maxY))
+            path.line(to: NSPoint(x: inset, y: inset))
+            path.line(to: NSPoint(x: bounds.maxX, y: inset))
+        case .bottomRight:
+            path.move(to: NSPoint(x: bounds.minX, y: inset))
+            path.line(to: NSPoint(x: bounds.maxX - inset, y: inset))
+            path.line(to: NSPoint(x: bounds.maxX - inset, y: bounds.maxY))
+        case .topRight:
+            path.move(to: NSPoint(x: bounds.maxX - inset, y: bounds.minY))
+            path.line(to: NSPoint(x: bounds.maxX - inset, y: bounds.maxY - inset))
+            path.line(to: NSPoint(x: bounds.minX, y: bounds.maxY - inset))
+        case .topLeft:
+            path.move(to: NSPoint(x: bounds.maxX, y: bounds.maxY - inset))
+            path.line(to: NSPoint(x: inset, y: bounds.maxY - inset))
+            path.line(to: NSPoint(x: inset, y: bounds.minY))
         }
+        path.lineWidth = width
+        color.setStroke()
+        path.stroke()
     }
 }

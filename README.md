@@ -19,16 +19,12 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 ## Using it
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
-- Drag the rectangle with the mouse from anywhere within 16 pt of its border, inside or outside; after a brief hover
-  delay the border highlights when you can. Scroll events pass through to whatever is underneath, and the pen draws there
-  as usual. Otherwise the overlay passes clicks through.
+- Hover any of the 4 corner brackets with the mouse to highlight the rectangle and drag it. At rest only the 4 tiny corner panels sit on screen, so clicks, scrolling, and pen input pass straight through to whatever is underneath.
 - Dragging the rectangle onto another screen switches the pen to that screen—including when precision mode is off, bypassed, or while holding Hold to Drag.
 - Quitting the overlay turns precision mode off and restores OTD's own display mapping.
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
   - **Precision Mode: Hold to Bypass**: while held, the pen maps to the whole display; letting go returns to the rectangle.
   - **Precision Mode: Hold to Drag**: while held, the pen maps to the whole display and the rectangle can be dragged from anywhere inside it with the pen or mouse. Hovering over it highlights its border, and dragging thickens it further in orange.
-- Give Precision Overlay Accessibility permission (it asks on launch) so it can intercept drags while staying
-  transparent to scrolling.
 - Appearance lives in `OverlayStyle` in `overlay/Sources/PrecisionOverlay/RectView.swift`.
 
 ## Overlay and plugin protocol
