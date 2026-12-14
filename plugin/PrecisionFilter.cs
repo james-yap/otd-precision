@@ -18,8 +18,8 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
     private IVirtualScreen? virtualScreen;
     private IDisplay[] displays = [];
     private Vector2 globalToOtd;
-    /// Hold to Drag was held; stays set until the pen lifts so letting go mid-drag doesn't snap the mapping back.
-    private bool dragging;
+    private (Vector2 Pen, Vector2 Center, Vector2 ScreenSize)? drag;
+    private Vector2 lastPen;
 
     public event Action<IDeviceReport>? Emit;
 
@@ -43,28 +43,41 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
     {
         OverlayBridge.EnsureStarted();
 
-        dragging = DragBinding.Held || (dragging && report is not ITabletReport { Pressure: 0 });
-        var bypassed = BypassBinding.Held || dragging;
-
         var state = PrecisionState.Current;
+        var precision = state.Active && !BypassBinding.Held;
+        var canDrag = precision && DragBinding.Held && report is not IProximityReport { NearProximity: false };
+        if (!canDrag || report is OutOfRangeReport or ITabletReport { Pressure: 0 })
+            drag = null;
+
         if (report is IAbsolutePositionReport absolute && FindDisplay(absolute.Position) is { } display)
         {
-            var (targetOrigin, targetSize) = state.Active && !bypassed
+            var (targetOrigin, targetSize) = precision
                 ? (state.Origin, state.Size)
                 : (state.ScreenOrigin, state.ScreenSize);
 
             if (targetSize.X > 0 && targetSize.Y > 0)
             {
-                var displayOrigin = display.Position;
-                var displaySize = new Vector2(display.Width, display.Height);
-                var targetOtdOrigin = targetOrigin + globalToOtd;
-                if (targetOtdOrigin != displayOrigin || targetSize != displaySize)
-                    absolute.Position = targetOtdOrigin + (absolute.Position - displayOrigin) / displaySize * targetSize;
+                var pen = (absolute.Position - display.Position) / new Vector2(display.Width, display.Height);
+                if (canDrag && report is ITabletReport { Pressure: > 0 })
+                    MoveRectangle(pen, state);
+
+                // Always use the actual rectangle, including screen-edge clamping and screen changes.
+                absolute.Position = targetOrigin + globalToOtd + pen * targetSize;
             }
         }
 
         if (report != null)
             Emit?.Invoke(report);
+    }
+
+    private void MoveRectangle(Vector2 pen, PrecisionState state)
+    {
+        // Anchor each stroke once so updates from the overlay never feed back into the drag.
+        if (drag is not { } start)
+            drag = (pen, state.Origin + state.Size / 2, state.ScreenSize);
+        else if (pen != lastPen)
+            OverlayBridge.MoveTo(start.Center + (pen - start.Pen) * start.ScreenSize);
+        lastPen = pen;
     }
 
     private IDisplay? FindDisplay(Vector2 point)

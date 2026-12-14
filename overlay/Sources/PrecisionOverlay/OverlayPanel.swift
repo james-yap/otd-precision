@@ -1,5 +1,9 @@
 import AppKit
 
+extension NSEvent {
+    var isPen: Bool { subtype == .tabletPoint || subtype == .tabletProximity }
+}
+
 /// Borderless, always-on-top, click-through panel that never takes focus from the app you are working in.
 final class OverlayPanel: NSPanel {
     init() {
@@ -41,7 +45,7 @@ final class OverlayController {
         didSet { updateMovable() }
     }
 
-    init(onDrag: @escaping (NSRect) -> Void) {
+    init(onDrag: @escaping (NSPoint) -> Void) {
         cornerPanels = OverlayCorner.allCases.map { corner in
             let panel = OverlayPanel()
             panel.contentView = CornerView(corner: corner)
@@ -63,7 +67,7 @@ final class OverlayController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if event.type != .leftMouseUp {
-                    self.penIsPointer = event.subtype == .tabletPoint || event.subtype == .tabletProximity
+                    self.penIsPointer = event.isPen
                 }
                 self.updateMovable(ignoreButtons: event.type == .leftMouseUp)
             }
@@ -72,9 +76,7 @@ final class OverlayController {
         NSEvent.addLocalMonitorForEvents(matching: events) { track($0); return $0 }
     }
 
-    /// Only the mouse can use the corner tabs: in precision mode the pen is mapped inside the rectangle, so grabbing
-    /// corners would keep it from drawing near them, and dragging with it would move the rectangle under the pen and
-    /// run away. The pen drags with Hold to Drag, which maps it to the whole display.
+    /// Reserve corner tabs for the mouse so the pen can draw right up to the edges.
     private func updateMovable(ignoreButtons: Bool = false) {
         guard visible, !rectView.isDragging else { return }
         guard ignoreButtons || NSEvent.pressedMouseButtons == 0 else { return }

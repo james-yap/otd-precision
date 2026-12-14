@@ -6,6 +6,7 @@ final class BridgeClient {
     var onConnect: (() -> Void)?
     /// Whether the plugin's Hold to Drag binding is held; reported false when the connection drops.
     var onDragHeld: ((Bool) -> Void)?
+    var onPenDrag: ((CGPoint) -> Void)?
 
     private let path = NSHomeDirectory() + "/Library/Application Support/otd-precision/bridge.sock"
     private var fd: Int32 = -1
@@ -65,15 +66,18 @@ final class BridgeClient {
             return
         }
         pending.append(contentsOf: buffer[..<count])
+        var center: CGPoint?
         while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
             let line = pending[pending.startIndex..<newline]
             pending.removeSubrange(pending.startIndex...newline)
-            if let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                let drag = message["drag"] as? Bool
-            {
+            guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            if let drag = message["drag"] as? Bool {
                 onDragHeld?(drag)
+            } else if let point = message["center"] as? [Double], point.count == 2 {
+                center = CGPoint(x: point[0], y: point[1])
             }
         }
+        if let center { onPenDrag?(center) }
     }
 
     private func disconnect() {

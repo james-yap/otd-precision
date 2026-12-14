@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Unicode;
+using System.Threading.Channels;
 using OpenTabletDriver.Plugin;
 
 namespace PrecisionMode;
@@ -9,6 +12,7 @@ namespace PrecisionMode;
 /// Unix socket server the overlay app connects to. Each line is a JSON object.
 /// Overlay to plugin: <c>{"active":true,"rect":[x,y,width,height],"screen":[x,y,width,height]}</c> in macOS global display coordinates.
 /// Plugin to overlay: <c>{"drag":true}</c> whenever the Hold to Drag binding changes, and on connect.
+/// During pen drags, <c>{"center":[x,y]}</c> proposes a new rectangle center in the same coordinates.
 /// </summary>
 internal static class OverlayBridge
 {
@@ -20,21 +24,40 @@ internal static class OverlayBridge
 
     private static int started;
     private static readonly List<Stream> clients = [];
+    // Never block tablet input on the overlay. Each center supersedes any unsent position.
+    private static readonly Channel<Vector2> moves = Channel.CreateBounded<Vector2>(
+        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+
+    public static void MoveTo(Vector2 center) => moves.Writer.TryWrite(center);
+
+    private static async Task SendMoves()
+    {
+        var line = new byte[96];
+        await foreach (var center in moves.Reader.ReadAllAsync())
+        {
+            if (Utf8.TryWrite(line, CultureInfo.InvariantCulture,
+                $"{{\"center\":[{center.X},{center.Y}]}}\n", out var length))
+                Broadcast(line.AsSpan(0, length));
+        }
+    }
 
     /// <summary>Tells every connected overlay whether the Hold to Drag binding is held.</summary>
-    public static void Broadcast()
+    public static void Broadcast() => Broadcast(DragMessage);
+
+    private static ReadOnlySpan<byte> DragMessage => DragBinding.Held ? "{\"drag\":true}\n"u8 : "{\"drag\":false}\n"u8;
+
+    private static void Broadcast(ReadOnlySpan<byte> line)
     {
         lock (clients)
         {
-            foreach (var client in clients.ToArray())
-                Send(client);
+            for (var i = clients.Count - 1; i >= 0; i--)
+                Send(clients[i], line);
         }
     }
 
     /// <summary>Call with <see cref="clients"/> locked.</summary>
-    private static void Send(Stream client)
+    private static void Send(Stream client, ReadOnlySpan<byte> line)
     {
-        var line = DragBinding.Held ? "{\"drag\":true}\n"u8 : "{\"drag\":false}\n"u8;
         try
         {
             client.Write(line);
@@ -48,7 +71,10 @@ internal static class OverlayBridge
     public static void EnsureStarted()
     {
         if (Volatile.Read(ref started) == 0 && Interlocked.Exchange(ref started, 1) == 0)
+        {
+            _ = SendMoves();
             new Thread(Listen) { IsBackground = true, Name = "Precision Mode bridge" }.Start();
+        }
     }
 
     private static void Listen()
@@ -81,7 +107,7 @@ internal static class OverlayBridge
         lock (clients)
         {
             clients.Add(stream);
-            Send(stream);
+            Send(stream, DragMessage);
         }
         try
         {

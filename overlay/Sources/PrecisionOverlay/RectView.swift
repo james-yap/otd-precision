@@ -26,15 +26,15 @@ final class RectView: NSView {
     /// The precision rectangle in screen coordinates.
     var rect = NSRect.zero
     var isDragging: Bool { dragStart != nil }
-    private let onDrag: (NSRect) -> Void
+    private let onDrag: (NSPoint) -> Void
     private let onDragEnd: () -> Void
     private let onPointerMoved: () -> Void
-    private var dragStart: (mouse: NSPoint, rect: NSRect)? {
+    private var dragStart: (mouse: NSPoint, center: NSPoint)? {
         didSet { if (dragStart == nil) != (oldValue == nil) { needsDisplay = true } }
     }
 
     init(
-        onDrag: @escaping (NSRect) -> Void,
+        onDrag: @escaping (NSPoint) -> Void,
         onDragEnd: @escaping () -> Void,
         onPointerMoved: @escaping () -> Void
     ) {
@@ -71,13 +71,14 @@ final class RectView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        dragStart = (NSEvent.mouseLocation, rect)
+        dragStart = (NSEvent.mouseLocation, rect.center)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = dragStart else { return }
+        // OTD sends the pen's drag center separately from its mapped cursor.
+        guard !event.isPen, let start = dragStart else { return }
         let mouse = NSEvent.mouseLocation
-        onDrag(start.rect.offsetBy(dx: mouse.x - start.mouse.x, dy: mouse.y - start.mouse.y))
+        onDrag(NSPoint(x: start.center.x + mouse.x - start.mouse.x, y: start.center.y + mouse.y - start.mouse.y))
     }
 
     override func mouseUp(with event: NSEvent) {

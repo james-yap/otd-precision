@@ -1,5 +1,9 @@
 import AppKit
 
+extension NSRect {
+    var center: NSPoint { NSPoint(x: midX, y: midY) }
+}
+
 @main
 struct PrecisionOverlayMain {
     @MainActor static func main() {
@@ -42,12 +46,17 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        overlay = OverlayController { [weak self] proposed in self?.move(to: proposed) }
+        overlay = OverlayController { [weak self] center in self?.move(to: center) }
         buildMenu()
-        rect = fitted(rect.isEmpty ? centered(on: NSScreen.screens[0]) : rect)
+        rect = fitted(rect.isEmpty ? NSScreen.screens[0].frame.center : rect.center)
 
         bridge.onConnect = { [weak self] in self?.sendState() }
         bridge.onDragHeld = { [weak self] held in self?.overlay.dragHeld = held }
+        bridge.onPenDrag = { [weak self] center in
+            guard let self, self.active else { return }
+            let y = NSScreen.screens[0].frame.height - center.y
+            self.move(to: NSPoint(x: center.x, y: y))
+        }
         bridge.start()
 
         NotificationCenter.default.addObserver(
@@ -55,7 +64,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.rect = self.fitted(self.rect)
+                self.rect = self.fitted(self.rect.center)
                 self.stateChanged()
             }
         }
@@ -90,19 +99,19 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func toggleActive() { active.toggle() }
 
     @objc private func chooseArea(_ sender: NSMenuItem) {
-        let center = NSPoint(x: rect.midX, y: rect.midY)
         fraction = Self.areaFractions[sender.tag].value
-        rect = fitted(NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2))
+        rect = fitted(rect.center)
         stateChanged()
     }
 
     @objc private func centerOnScreen() {
-        rect = centered(on: screen(for: rect))
-        stateChanged()
+        move(to: screen(for: rect.center).frame.center)
     }
 
-    private func move(to proposed: NSRect) {
-        rect = fitted(proposed)
+    private func move(to center: NSPoint) {
+        let next = fitted(center)
+        guard next != rect else { return }
+        rect = next
         stateChanged()
     }
 
@@ -120,7 +129,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // CoreGraphics global coordinates: origin at the top-left of the main display, y down.
         let mainHeight = NSScreen.screens[0].frame.height
         let r = cgRect(rect, mainHeight: mainHeight)
-        let s = cgRect(screen(for: rect).frame, mainHeight: mainHeight)
+        let s = cgRect(screen(for: rect.center).frame, mainHeight: mainHeight)
         bridge.send(
             #"{"active":\#(active),"rect":[\#(r[0]),\#(r[1]),\#(r[2]),\#(r[3])],"screen":[\#(s[0]),\#(s[1]),\#(s[2]),\#(s[3])]}"#
         )
@@ -131,21 +140,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     /// Sizes the rectangle to `fraction` of the screen under its center and keeps it on that screen.
-    private func fitted(_ proposed: NSRect) -> NSRect {
-        let frame = screen(for: proposed).frame
+    private func fitted(_ center: NSPoint) -> NSRect {
+        let frame = screen(for: center).frame
         let size = NSSize(width: (frame.width * fraction).rounded(), height: (frame.height * fraction).rounded())
-        let x = min(max(proposed.midX - size.width / 2, frame.minX), frame.maxX - size.width)
-        let y = min(max(proposed.midY - size.height / 2, frame.minY), frame.maxY - size.height)
+        let x = min(max(center.x - size.width / 2, frame.minX), frame.maxX - size.width)
+        let y = min(max(center.y - size.height / 2, frame.minY), frame.maxY - size.height)
         return NSRect(origin: NSPoint(x: x.rounded(), y: y.rounded()), size: size)
     }
 
-    private func centered(on screen: NSScreen) -> NSRect {
-        let frame = screen.frame
-        return fitted(NSRect(x: frame.midX - 1, y: frame.midY - 1, width: 2, height: 2))
-    }
-
-    private func screen(for rect: NSRect) -> NSScreen {
-        let center = NSPoint(x: rect.midX, y: rect.midY)
+    private func screen(for center: NSPoint) -> NSScreen {
         let screens = NSScreen.screens
         return screens.first { $0.frame.contains(center) }
             ?? screens.min { distance(center, $0.frame) < distance(center, $1.frame) }!

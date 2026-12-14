@@ -20,8 +20,7 @@ public sealed class BypassBinding : IStateBinding
 }
 
 /// <summary>
-/// While the bound button is held, the rectangle can be dragged with the pen or mouse, and the pen maps to
-/// the whole display so it drags the rectangle 1:1.
+/// Enables dragging anywhere inside the rectangle. Pen contact moves it at full-screen sensitivity.
 /// </summary>
 [PluginName("Precision Mode: Hold to Drag")]
 public sealed class DragBinding : IStateBinding
