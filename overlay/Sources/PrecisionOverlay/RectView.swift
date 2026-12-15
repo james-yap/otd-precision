@@ -43,9 +43,11 @@ enum OverlayStyle {
     static let spotlightLineWidth: CGFloat = 2
     static let spotlightLineAlpha: CGFloat = 0.85
     static let spotlightWashAlpha: CGFloat = 0.24
-    /// Peak inward magnetic deflection scale (pt) and near-wall clearance constant (pt) while dragging.
-    static let magneticMaxBow: CGFloat = 16
-    static let magneticClearanceTau: CGFloat = 22
+    /// Dragging-only magnetic edge bow: pen distance threshold, along-edge half-width, peak deflection, and wall clearance.
+    static let magneticThreshold: CGFloat = 150
+    static let magneticRadius: CGFloat = 190
+    static let magneticMaxBow: CGFloat = 34
+    static let magneticClearanceTau: CGFloat = 18
     /// Distance from each corner over which the magnetic bow tapers to 0 so corners stay anchored.
     static let magneticCornerPin: CGFloat = 28
     /// Seconds of pen stillness (with tip lifted) before the edge effect fades out.
@@ -200,7 +202,7 @@ final class RectView: NSView {
         // 3. Hot white specular crest along the magnetically bowed border while dragging with the pen.
         let dragBow = penPresence * dragProgress
         if let pen = penLocal, dragBow > 0.001, easedHover > 0.05 {
-            let (threshold, radius) = MagneticBow.metrics(in: bounds)
+            let (threshold, radius) = MagneticBow.dragMetrics(in: bounds)
             let dMin = min(
                 max(0, pen.x),
                 max(0, bounds.width - pen.x),
@@ -300,7 +302,7 @@ final class RectView: NSView {
         guard let pen = penLocal, dragBow > 0.001 else {
             return CGPath(rect: r, transform: nil)
         }
-        let (threshold, radius) = MagneticBow.metrics(in: bounds)
+        let (threshold, radius) = MagneticBow.dragMetrics(in: bounds)
         let leftPeak = MagneticBow.peakDeflection(distance: max(0, pen.x), threshold: threshold, presence: dragBow)
         let rightPeak = MagneticBow.peakDeflection(
             distance: max(0, bounds.width - pen.x), threshold: threshold, presence: dragBow
@@ -511,10 +513,17 @@ enum OverlayEdge: CaseIterable {
 /// Shared geometry for the magnetic edge bow used by both resting edge strips and the hovered/dragged frame.
 @MainActor
 enum MagneticBow {
-    static func metrics(in rect: NSRect) -> (threshold: CGFloat, radius: CGFloat) {
+    static func spotlightMetrics(in rect: NSRect) -> (threshold: CGFloat, radius: CGFloat) {
         let maxThreshold = min(rect.width, rect.height) * 0.35
         let threshold = min(OverlayStyle.spotlightThreshold, maxThreshold)
         let radius = threshold * (OverlayStyle.spotlightRadius / OverlayStyle.spotlightThreshold)
+        return (threshold, radius)
+    }
+
+    static func dragMetrics(in rect: NSRect) -> (threshold: CGFloat, radius: CGFloat) {
+        let maxThreshold = min(rect.width, rect.height) * 0.48
+        let threshold = min(OverlayStyle.magneticThreshold, maxThreshold)
+        let radius = threshold * (OverlayStyle.magneticRadius / OverlayStyle.magneticThreshold)
         return (threshold, radius)
     }
 

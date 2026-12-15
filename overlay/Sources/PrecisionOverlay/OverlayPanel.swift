@@ -245,7 +245,7 @@ final class OverlayController: NSObject {
         guard visible, penInProximity else { return 0 }
         let rect = rectView.rect
         guard rect.insetBy(dx: -2, dy: -2).contains(targetPenPoint) else { return 0 }
-        let (threshold, _) = MagneticBow.metrics(in: rect)
+        let (threshold, _) = MagneticBow.spotlightMetrics(in: rect)
         guard threshold > 0 else { return 0 }
         let nearest = min(
             max(0, targetPenPoint.x - rect.minX),
@@ -258,16 +258,32 @@ final class OverlayController: NSObject {
         return u * u * (3 - 2 * u)
     }
 
+    private func targetMagneticPresence() -> CGFloat {
+        guard visible, penInProximity else { return 0 }
+        let rect = rectView.rect
+        guard rect.insetBy(dx: -2, dy: -2).contains(targetPenPoint) else { return 0 }
+        let (threshold, _) = MagneticBow.dragMetrics(in: rect)
+        guard threshold > 0 else { return 0 }
+        let nearest = min(
+            max(0, targetPenPoint.x - rect.minX),
+            max(0, rect.maxX - targetPenPoint.x),
+            max(0, targetPenPoint.y - rect.minY),
+            max(0, rect.maxY - targetPenPoint.y)
+        )
+        return nearest < threshold ? 1 : 0
+    }
+
     private func wakeAnimationIfNeeded() {
         let targetHover: CGFloat = (visible && (movable || rectView.isDragging)) ? 1 : 0
         let targetDrag: CGFloat = (visible && rectView.isDragging) ? 1 : 0
         let targetSpot = targetSpotlightEnvelope()
+        let targetPresence = targetMagneticPresence()
 
         let needsHoverOrDrag = abs(targetHover - hoverProgress) > 0.001
             || abs(targetDrag - dragProgress) > 0.001
             || (targetHover > 0 && hasPointerPoint
                 && hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) > 0.25)
-        let needsEdge = targetSpot > 0 || currentEnvelope > 0.001 || penPresence > 0.001
+        let needsEdge = targetSpot > 0 || targetPresence > 0 || currentEnvelope > 0.001 || penPresence > 0.001
 
         guard needsHoverOrDrag || needsEdge else { return }
         if displayLink == nil {
@@ -344,9 +360,10 @@ final class OverlayController: NSObject {
 
         // 2. Pen edge spotlight (at rest) & magnetic bow (while dragging with the pen)
         let targetSpot = targetSpotlightEnvelope()
-        let targetPresence: CGFloat = targetSpot > 0 ? 1 : 0
+        let targetPresence = targetMagneticPresence()
+        let edgeActive = targetSpot > 0 || targetPresence > 0
 
-        if currentEnvelope < 0.002, penPresence < 0.002, targetSpot > 0 {
+        if currentEnvelope < 0.002, penPresence < 0.002, edgeActive {
             spotCenter = targetPenPoint
         }
 
@@ -356,7 +373,7 @@ final class OverlayController: NSObject {
         let bowTau = targetPresence >= penPresence ? OverlayStyle.spotlightFadeInTau : OverlayStyle.spotlightFadeOutTau
         penPresence += (targetPresence - penPresence) * CGFloat(1 - exp(-dt / bowTau))
 
-        if targetSpot > 0 {
+        if edgeActive {
             let posAlpha = CGFloat(1 - exp(-dt / OverlayStyle.spotlightPositionTau))
             spotCenter.x += (targetPenPoint.x - spotCenter.x) * posAlpha
             spotCenter.y += (targetPenPoint.y - spotCenter.y) * posAlpha
@@ -377,7 +394,7 @@ final class OverlayController: NSObject {
             || hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) < 0.25
         let envConverged = abs(targetSpot - currentEnvelope) < 0.001
         let bowConverged = abs(targetPresence - penPresence) < 0.001
-        let posConverged = targetSpot == 0
+        let posConverged = !edgeActive
             || hypot(targetPenPoint.x - spotCenter.x, targetPenPoint.y - spotCenter.y) < 0.25
 
         if hoverConverged && dragConverged && ptrConverged && envConverged && bowConverged && posConverged {
@@ -397,7 +414,7 @@ final class OverlayController: NSObject {
             return
         }
         let rect = rectView.rect
-        let (_, radius) = MagneticBow.metrics(in: rect)
+        let (_, radius) = MagneticBow.spotlightMetrics(in: rect)
         let anchorWindow = cornerPanels[0].panel.windowNumber
 
         for item in edgePanels {
