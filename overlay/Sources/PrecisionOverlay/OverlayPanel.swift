@@ -50,10 +50,11 @@ final class OverlayController: NSObject {
     private var smoothedPointer = NSPoint.zero
     private var hasPointerPoint = false
 
-    // Edge magnetic bow state
+    // Edge spotlight & dragging magnetic bow state
     private var penInProximity = false
     private var targetPenPoint = NSPoint.zero
     private var spotCenter = NSPoint.zero
+    private var currentEnvelope: CGFloat = 0
     private var penPresence: CGFloat = 0
     private var lastPenEventTime: TimeInterval = 0
     private var lastFrameTimestamp: CFTimeInterval = 0
@@ -238,9 +239,9 @@ final class OverlayController: NSObject {
         syncPanels()
     }
 
-    // MARK: - Animations & Magnetic Edge Bow
+    // MARK: - Animations & Edge Spotlight
 
-    private func targetPenPresence() -> CGFloat {
+    private func targetSpotlightEnvelope() -> CGFloat {
         guard visible, penInProximity else { return 0 }
         let rect = rectView.rect
         guard rect.insetBy(dx: -2, dy: -2).contains(targetPenPoint) else { return 0 }
@@ -252,21 +253,23 @@ final class OverlayController: NSObject {
             max(0, targetPenPoint.y - rect.minY),
             max(0, rect.maxY - targetPenPoint.y)
         )
-        return nearest < threshold ? 1 : 0
+        guard nearest < threshold else { return 0 }
+        let u = 1 - nearest / threshold
+        return u * u * (3 - 2 * u)
     }
 
     private func wakeAnimationIfNeeded() {
         let targetHover: CGFloat = (visible && (movable || rectView.isDragging)) ? 1 : 0
         let targetDrag: CGFloat = (visible && rectView.isDragging) ? 1 : 0
-        let targetPresence = targetPenPresence()
+        let targetSpot = targetSpotlightEnvelope()
 
         let needsHoverOrDrag = abs(targetHover - hoverProgress) > 0.001
             || abs(targetDrag - dragProgress) > 0.001
             || (targetHover > 0 && hasPointerPoint
                 && hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) > 0.25)
-        let needsBow = targetPresence > 0 || penPresence > 0.001
+        let needsEdge = targetSpot > 0 || currentEnvelope > 0.001 || penPresence > 0.001
 
-        guard needsHoverOrDrag || needsBow else { return }
+        guard needsHoverOrDrag || needsEdge else { return }
         if displayLink == nil {
             let link = cornerPanels[0].panel.displayLink(target: self, selector: #selector(stepAnimations(_:)))
             link.add(to: .main, forMode: .common)
@@ -339,22 +342,29 @@ final class OverlayController: NSObject {
             smoothedPointer.y += (targetPointerPoint.y - smoothedPointer.y) * ptrAlpha
         }
 
-        // 2. Pen magnetic edge bow (active at rest via edge strips and integrated into RectView during hover/drag)
-        let targetPresence = targetPenPresence()
+        // 2. Pen edge spotlight (at rest) & magnetic bow (while dragging with the pen)
+        let targetSpot = targetSpotlightEnvelope()
+        let targetPresence: CGFloat = targetSpot > 0 ? 1 : 0
 
-        if penPresence < 0.002, targetPresence > 0 {
+        if currentEnvelope < 0.002, penPresence < 0.002, targetSpot > 0 {
             spotCenter = targetPenPoint
         }
+
+        let spotTau = targetSpot >= currentEnvelope ? OverlayStyle.spotlightFadeInTau : OverlayStyle.spotlightFadeOutTau
+        currentEnvelope += (targetSpot - currentEnvelope) * CGFloat(1 - exp(-dt / spotTau))
 
         let bowTau = targetPresence >= penPresence ? OverlayStyle.spotlightFadeInTau : OverlayStyle.spotlightFadeOutTau
         penPresence += (targetPresence - penPresence) * CGFloat(1 - exp(-dt / bowTau))
 
-        if targetPresence > 0 {
+        if targetSpot > 0 {
             let posAlpha = CGFloat(1 - exp(-dt / OverlayStyle.spotlightPositionTau))
             spotCenter.x += (targetPenPoint.x - spotCenter.x) * posAlpha
             spotCenter.y += (targetPenPoint.y - spotCenter.y) * posAlpha
         }
 
+        if targetSpot == 0, currentEnvelope < 0.002 {
+            currentEnvelope = 0
+        }
         if targetPresence == 0, penPresence < 0.002 {
             penPresence = 0
         }
@@ -365,13 +375,15 @@ final class OverlayController: NSObject {
         let dragConverged = abs(targetDrag - dragProgress) < 0.001
         let ptrConverged = targetHover == 0 || !hasPointerPoint
             || hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) < 0.25
+        let envConverged = abs(targetSpot - currentEnvelope) < 0.001
         let bowConverged = abs(targetPresence - penPresence) < 0.001
-        let posConverged = targetPresence == 0
+        let posConverged = targetSpot == 0
             || hypot(targetPenPoint.x - spotCenter.x, targetPenPoint.y - spotCenter.y) < 0.25
 
-        if hoverConverged && dragConverged && ptrConverged && bowConverged && posConverged {
+        if hoverConverged && dragConverged && ptrConverged && envConverged && bowConverged && posConverged {
             if targetHover == 0 { hoverProgress = 0 }
             if targetDrag == 0 { dragProgress = 0 }
+            if targetSpot == 0 { currentEnvelope = 0 }
             if targetPresence == 0 { penPresence = 0 }
             syncPanels()
             pauseDisplayLink()
@@ -380,24 +392,19 @@ final class OverlayController: NSObject {
 
     private func renderSpotlight() {
         let restAlpha = max(0, 1 - hoverProgress * 1.4)
-        guard visible, penPresence > 0.001, restAlpha > 0.001 else {
+        guard visible, currentEnvelope > 0.001, restAlpha > 0.001 else {
             for item in edgePanels { item.panel.orderOut(nil) }
             return
         }
         let rect = rectView.rect
-        let (threshold, radius) = MagneticBow.metrics(in: rect)
+        let (_, radius) = MagneticBow.metrics(in: rect)
         let anchorWindow = cornerPanels[0].panel.windowNumber
 
         for item in edgePanels {
             if item.edge.intersects(center: spotCenter, radius: radius, in: rect) {
                 let frame = item.edge.frame(in: rect)
-                let localPen = NSPoint(x: spotCenter.x - frame.minX, y: spotCenter.y - frame.minY)
-                item.view.update(
-                    localPen: localPen,
-                    threshold: threshold,
-                    radius: radius,
-                    presence: penPresence * restAlpha
-                )
+                let localCenter = NSPoint(x: spotCenter.x - frame.minX, y: spotCenter.y - frame.minY)
+                item.view.update(localCenter: localCenter, radius: radius, envelope: currentEnvelope * restAlpha)
                 if !item.panel.isVisible {
                     item.panel.order(.below, relativeTo: anchorWindow)
                 }
@@ -413,6 +420,7 @@ final class OverlayController: NSObject {
         idleTimer = nil
         hoverProgress = 0
         dragProgress = 0
+        currentEnvelope = 0
         penPresence = 0
         for item in edgePanels { item.panel.orderOut(nil) }
     }

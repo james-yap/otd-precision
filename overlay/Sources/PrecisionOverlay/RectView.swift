@@ -31,15 +31,19 @@ enum OverlayStyle {
     static let hoverOutTau: TimeInterval = 0.14
     static let dragInTau: TimeInterval = 0.045
     static let dragOutTau: TimeInterval = 0.12
-    /// Soft magnetic edge bow that illuminates and gently bends approaching borders toward the pen.
+    /// Soft edge spotlight that illuminates approaching borders when the pen nears the boundary.
     static let spotlightColor = NSColor.controlAccentColor
-    /// Pen distance from an edge where the magnetic bow begins (capped to 35% of the shorter side).
+    /// Pen distance from an edge where the spotlight / magnetic bow begins (capped to 35% of the shorter side).
     static let spotlightThreshold: CGFloat = 96
-    /// Half-width along the edge of the magnetic bow and highlight (scaled proportionally when threshold is capped).
+    /// Radius of the radial spotlight falloff and magnetic bow along the edge (scaled proportionally when threshold is capped).
     static let spotlightRadius: CGFloat = 128
-    /// Inward depth of the edge strip panel (accommodates the magnetic bow + outer glow).
-    static let spotlightDepth: CGFloat = 26
-    /// Peak inward magnetic deflection scale (pt) and near-wall clearance constant (pt).
+    /// Inward depth of the soft edge wash.
+    static let spotlightDepth: CGFloat = 22
+    /// Width of the crisp illuminated line along the exact boundary.
+    static let spotlightLineWidth: CGFloat = 2
+    static let spotlightLineAlpha: CGFloat = 0.85
+    static let spotlightWashAlpha: CGFloat = 0.24
+    /// Peak inward magnetic deflection scale (pt) and near-wall clearance constant (pt) while dragging.
     static let magneticMaxBow: CGFloat = 16
     static let magneticClearanceTau: CGFloat = 22
     /// Distance from each corner over which the magnetic bow tapers to 0 so corners stay anchored.
@@ -193,8 +197,9 @@ final class RectView: NSView {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // 3. Hot white specular crest along the magnetically bowed border when the pen nears an edge.
-        if let pen = penLocal, penPresence > 0.001, easedHover > 0.05 {
+        // 3. Hot white specular crest along the magnetically bowed border while dragging with the pen.
+        let dragBow = penPresence * dragProgress
+        if let pen = penLocal, dragBow > 0.001, easedHover > 0.05 {
             let (threshold, radius) = MagneticBow.metrics(in: bounds)
             let dMin = min(
                 max(0, pen.x),
@@ -202,7 +207,7 @@ final class RectView: NSView {
                 max(0, pen.y),
                 max(0, bounds.height - pen.y)
             )
-            let crestStrength = MagneticBow.edgeStrength(distance: dMin, threshold: threshold, presence: penPresence)
+            let crestStrength = MagneticBow.edgeStrength(distance: dMin, threshold: threshold, presence: dragBow)
             if crestStrength > 0.01, radius > 0 {
                 let colorSpace = CGColorSpaceCreateDeviceRGB()
                 let locations: [CGFloat] = [0.0, 0.3, 0.65, 1.0]
@@ -291,19 +296,20 @@ final class RectView: NSView {
     }
 
     private func bowedRectPath(in r: NSRect) -> CGPath {
-        guard let pen = penLocal, penPresence > 0.001 else {
+        let dragBow = penPresence * dragProgress
+        guard let pen = penLocal, dragBow > 0.001 else {
             return CGPath(rect: r, transform: nil)
         }
         let (threshold, radius) = MagneticBow.metrics(in: bounds)
-        let leftPeak = MagneticBow.peakDeflection(distance: max(0, pen.x), threshold: threshold, presence: penPresence)
+        let leftPeak = MagneticBow.peakDeflection(distance: max(0, pen.x), threshold: threshold, presence: dragBow)
         let rightPeak = MagneticBow.peakDeflection(
-            distance: max(0, bounds.width - pen.x), threshold: threshold, presence: penPresence
+            distance: max(0, bounds.width - pen.x), threshold: threshold, presence: dragBow
         )
         let bottomPeak = MagneticBow.peakDeflection(
-            distance: max(0, pen.y), threshold: threshold, presence: penPresence
+            distance: max(0, pen.y), threshold: threshold, presence: dragBow
         )
         let topPeak = MagneticBow.peakDeflection(
-            distance: max(0, bounds.height - pen.y), threshold: threshold, presence: penPresence
+            distance: max(0, bounds.height - pen.y), threshold: threshold, presence: dragBow
         )
 
         guard max(leftPeak, rightPeak, bottomPeak, topPeak) > 0.05 else {
@@ -550,14 +556,14 @@ enum MagneticBow {
     }
 }
 
-/// Click-through edge strip that renders a localized magnetic bow with a soft meniscus fill,
-/// colored glow halo, and high-contrast white crest right across from the pen.
+/// Click-through edge strip that renders a soft inward wash and crisp boundary filament
+/// masked by a radial spotlight centered on the pen. Each edge is clipped to a 45° mitered
+/// trapezoid so adjacent edges meet seamlessly at corners with no overlap.
 final class EdgeSpotlightView: NSView {
     private let edge: OverlayEdge
-    private var localPen = NSPoint.zero
-    private var threshold: CGFloat = 0
+    private var localCenter = NSPoint.zero
     private var radius: CGFloat = 0
-    private var presence: CGFloat = 0
+    private var envelope: CGFloat = 0
 
     init(edge: OverlayEdge) {
         self.edge = edge
@@ -566,63 +572,49 @@ final class EdgeSpotlightView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(localPen: NSPoint, threshold: CGFloat, radius: CGFloat, presence: CGFloat) {
-        self.localPen = localPen
-        self.threshold = threshold
+    func update(localCenter: NSPoint, radius: CGFloat, envelope: CGFloat) {
+        self.localCenter = localCenter
         self.radius = radius
-        self.presence = presence
+        self.envelope = envelope
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard presence > 0.001, threshold > 0, radius > 0, bounds.width > 0, bounds.height > 0,
+        guard envelope > 0.001, radius > 0, bounds.width > 0, bounds.height > 0,
               let ctx = NSGraphicsContext.current?.cgContext
         else { return }
 
-        let distance = penDistanceToEdge()
-        let strength = MagneticBow.edgeStrength(distance: distance, threshold: threshold, presence: presence)
-        guard strength > 0.005 else { return }
-
-        let peak = MagneticBow.peakDeflection(distance: distance, threshold: threshold, presence: presence)
-        let (curvePath, meniscusPath) = buildBowPaths(peak: peak)
         let baseColor = OverlayStyle.spotlightColor.usingColorSpace(.sRGB) ?? OverlayStyle.spotlightColor
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         ctx.saveGState()
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-        // Clip to the 45° mitered trapezoid so adjacent corner edges never double-draw.
+        // Clip to a 45° mitered trapezoid so orthogonal edge panels never double-draw at corners.
         ctx.addPath(miterPath())
         ctx.clip()
 
-        // 1. Soft meniscus fill inside the bowed crescent + subtle inward wash along the edge.
-        ctx.addPath(meniscusPath)
-        ctx.setFillColor(baseColor.withAlphaComponent(0.22 * strength).cgColor)
-        ctx.fillPath()
+        // 1. Soft inward wash decaying quadratically from the edge inward.
+        let washMax = OverlayStyle.spotlightWashAlpha * envelope
+        let washLocations: [CGFloat] = [0.0, 0.25, 0.50, 0.75, 1.0]
+        let washColors = washLocations.map { t -> CGColor in
+            let falloff = (1 - t) * (1 - t)
+            return baseColor.withAlphaComponent(washMax * falloff).cgColor
+        } as CFArray
+        if let washGradient = CGGradient(colorsSpace: colorSpace, colors: washColors, locations: washLocations) {
+            let (start, end) = inwardGradientEndpoints()
+            ctx.drawLinearGradient(washGradient, start: start, end: end, options: [])
+        }
 
-        // 2. Colored outer glow along the bowed curve (high contrast on white paper).
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.addPath(curvePath)
-        ctx.setLineWidth(6.0)
-        ctx.setStrokeColor(baseColor.withAlphaComponent(0.34 * strength).cgColor)
-        ctx.strokePath()
+        // 2. Crisp illuminated filament right along the precision boundary.
+        ctx.setBlendMode(.copy)
+        ctx.setFillColor(baseColor.withAlphaComponent(OverlayStyle.spotlightLineAlpha * envelope).cgColor)
+        ctx.fill(filamentRect())
 
-        // 3. Crisp accent core along the bowed curve.
-        ctx.addPath(curvePath)
-        ctx.setLineWidth(2.4)
-        ctx.setStrokeColor(baseColor.withAlphaComponent(0.92 * strength).cgColor)
-        ctx.strokePath()
-
-        // 4. Hot white specular crest down the center (high contrast on dark canvases).
-        ctx.addPath(curvePath)
-        ctx.setLineWidth(1.1)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.88 * strength).cgColor)
-        ctx.strokePath()
-
-        // 5. Feather both ends smoothly using a radial mask centered on the pen.
+        // 3. Radial spotlight mask centered on the smoothed pen position (same screen-space gradient
+        //    across adjacent edges, so corners blend seamlessly).
         ctx.setBlendMode(.destinationIn)
-        let maskLocations: [CGFloat] = [0.0, 0.30, 0.65, 1.0]
+        let maskLocations: [CGFloat] = [0.0, 0.25, 0.50, 0.75, 1.0]
         let maskColors = maskLocations.map { t -> CGColor in
             let k = 1 - t * t
             return NSColor.white.withAlphaComponent(k * k).cgColor
@@ -630,9 +622,9 @@ final class EdgeSpotlightView: NSView {
         if let maskGradient = CGGradient(colorsSpace: colorSpace, colors: maskColors, locations: maskLocations) {
             ctx.drawRadialGradient(
                 maskGradient,
-                startCenter: localPen,
+                startCenter: localCenter,
                 startRadius: 0,
-                endCenter: localPen,
+                endCenter: localCenter,
                 endRadius: radius,
                 options: [.drawsAfterEndLocation]
             )
@@ -640,77 +632,6 @@ final class EdgeSpotlightView: NSView {
 
         ctx.endTransparencyLayer()
         ctx.restoreGState()
-    }
-
-    private func penDistanceToEdge() -> CGFloat {
-        switch edge {
-        case .left: return max(0, localPen.x)
-        case .right: return max(0, bounds.width - localPen.x)
-        case .bottom: return max(0, localPen.y)
-        case .top: return max(0, bounds.height - localPen.y)
-        }
-    }
-
-    private func buildBowPaths(peak: CGFloat) -> (curve: CGPath, meniscus: CGPath) {
-        let w = bounds.width
-        let h = bounds.height
-        let steps = 36
-        let inset: CGFloat = 1.5
-        let curve = CGMutablePath()
-        let meniscus = CGMutablePath()
-
-        switch edge {
-        case .left:
-            let lo = max(0, localPen.y - radius)
-            let hi = min(h, localPen.y + radius)
-            meniscus.move(to: CGPoint(x: 0, y: lo))
-            for i in 0...steps {
-                let y = lo + (hi - lo) * CGFloat(i) / CGFloat(steps)
-                let dx = MagneticBow.displacement(at: y, span: h, centerCoord: localPen.y, radius: radius, peak: peak)
-                let pt = CGPoint(x: inset + dx, y: y)
-                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
-                meniscus.addLine(to: pt)
-            }
-            meniscus.addLine(to: CGPoint(x: 0, y: hi))
-        case .right:
-            let lo = max(0, localPen.y - radius)
-            let hi = min(h, localPen.y + radius)
-            meniscus.move(to: CGPoint(x: w, y: lo))
-            for i in 0...steps {
-                let y = lo + (hi - lo) * CGFloat(i) / CGFloat(steps)
-                let dx = MagneticBow.displacement(at: y, span: h, centerCoord: localPen.y, radius: radius, peak: peak)
-                let pt = CGPoint(x: w - inset - dx, y: y)
-                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
-                meniscus.addLine(to: pt)
-            }
-            meniscus.addLine(to: CGPoint(x: w, y: hi))
-        case .bottom:
-            let lo = max(0, localPen.x - radius)
-            let hi = min(w, localPen.x + radius)
-            meniscus.move(to: CGPoint(x: lo, y: 0))
-            for i in 0...steps {
-                let x = lo + (hi - lo) * CGFloat(i) / CGFloat(steps)
-                let dy = MagneticBow.displacement(at: x, span: w, centerCoord: localPen.x, radius: radius, peak: peak)
-                let pt = CGPoint(x: x, y: inset + dy)
-                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
-                meniscus.addLine(to: pt)
-            }
-            meniscus.addLine(to: CGPoint(x: hi, y: 0))
-        case .top:
-            let lo = max(0, localPen.x - radius)
-            let hi = min(w, localPen.x + radius)
-            meniscus.move(to: CGPoint(x: lo, y: h))
-            for i in 0...steps {
-                let x = lo + (hi - lo) * CGFloat(i) / CGFloat(steps)
-                let dy = MagneticBow.displacement(at: x, span: w, centerCoord: localPen.x, radius: radius, peak: peak)
-                let pt = CGPoint(x: x, y: h - inset - dy)
-                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
-                meniscus.addLine(to: pt)
-            }
-            meniscus.addLine(to: CGPoint(x: hi, y: h))
-        }
-        meniscus.closeSubpath()
-        return (curve, meniscus)
     }
 
     private func miterPath() -> CGPath {
@@ -745,5 +666,24 @@ final class EdgeSpotlightView: NSView {
         }
         path.closeSubpath()
         return path
+    }
+
+    private func inwardGradientEndpoints() -> (CGPoint, CGPoint) {
+        switch edge {
+        case .left: return (CGPoint(x: 0, y: 0), CGPoint(x: bounds.width, y: 0))
+        case .right: return (CGPoint(x: bounds.width, y: 0), CGPoint(x: 0, y: 0))
+        case .bottom: return (CGPoint(x: 0, y: 0), CGPoint(x: 0, y: bounds.height))
+        case .top: return (CGPoint(x: 0, y: bounds.height), CGPoint(x: 0, y: 0))
+        }
+    }
+
+    private func filamentRect() -> CGRect {
+        let lw = min(OverlayStyle.spotlightLineWidth, bounds.width, bounds.height)
+        switch edge {
+        case .left: return CGRect(x: 0, y: 0, width: lw, height: bounds.height)
+        case .right: return CGRect(x: bounds.width - lw, y: 0, width: lw, height: bounds.height)
+        case .bottom: return CGRect(x: 0, y: 0, width: bounds.width, height: lw)
+        case .top: return CGRect(x: 0, y: bounds.height - lw, width: bounds.width, height: lw)
+        }
     }
 }
