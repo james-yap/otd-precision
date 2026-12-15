@@ -49,6 +49,12 @@ enum OverlayStyle {
     static let spotlightFadeInTau: TimeInterval = 0.07
     static let spotlightFadeOutTau: TimeInterval = 0.20
     static let spotlightPositionTau: TimeInterval = 0.05
+    /// Tesla coil arc attractor styling when the pen nears an edge.
+    static let arcOuterColor = NSColor(srgbRed: 0.05, green: 0.45, blue: 1.0, alpha: 1.0)
+    static let arcMidColor = NSColor(srgbRed: 0.35, green: 0.82, blue: 1.0, alpha: 1.0)
+    static let arcCoreColor = NSColor.white
+    /// Crackle refresh rate (Hz) for discrete plasma channel snaps.
+    static let arcCrackleHz: Double = 24
     /// Keep the overlay out of screenshots and screen sharing.
     static let hiddenFromScreenCapture = false
 }
@@ -503,5 +509,181 @@ final class EdgeSpotlightView: NSView {
         case .bottom: return CGRect(x: 0, y: 0, width: bounds.width, height: lw)
         case .top: return CGRect(x: 0, y: bounds.height - lw, width: bounds.width, height: lw)
         }
+    }
+}
+
+/// Click-through overlay that draws electric Tesla-coil arcs from any approaching edge(s)
+/// of the precision rectangle to the pen position.
+final class TeslaArcView: NSView {
+    private var localPen = NSPoint.zero
+    private var threshold: CGFloat = 0
+    private var presence: CGFloat = 0
+    private var time: CFTimeInterval = 0
+
+    func update(localPen: NSPoint, threshold: CGFloat, presence: CGFloat, time: CFTimeInterval) {
+        self.localPen = localPen
+        self.threshold = threshold
+        self.presence = presence
+        self.time = time
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard presence > 0.001, threshold > 0, bounds.width > 0, bounds.height > 0,
+              let ctx = NSGraphicsContext.current?.cgContext
+        else { return }
+
+        let px = min(max(localPen.x, 0), bounds.width)
+        let py = min(max(localPen.y, 0), bounds.height)
+        let pen = CGPoint(x: px, y: py)
+
+        let edges: [(index: UInt64, distance: CGFloat, anchor: CGPoint, tangent: CGPoint)] = [
+            (0, px, CGPoint(x: 0, y: py), CGPoint(x: 0, y: 1)),
+            (1, bounds.width - px, CGPoint(x: bounds.width, y: py), CGPoint(x: 0, y: 1)),
+            (2, py, CGPoint(x: px, y: 0), CGPoint(x: 1, y: 0)),
+            (3, bounds.height - py, CGPoint(x: px, y: bounds.height), CGPoint(x: 1, y: 0)),
+        ]
+
+        let bucket = UInt64(max(0, time * OverlayStyle.arcCrackleHz))
+        var maxStrength: CGFloat = 0
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        for e in edges where e.distance < threshold {
+            let u = 1 - e.distance / threshold
+            let strength = u * u * (3 - 2 * u) * presence
+            guard strength > 0.01 else { continue }
+            maxStrength = max(maxStrength, strength)
+
+            // Contact flare where the arc strikes the boundary edge.
+            drawFlare(in: ctx, at: e.anchor, radius: 13 * (0.45 + 0.55 * strength), alpha: 0.85 * strength)
+
+            if e.distance >= 3 {
+                var rng = SplitMix64(seed: (bucket &* 0x9E37_79B9_7F4A_7C15) ^ (e.index &+ 1) &* 0xBF58_476D_1CE4_E5B9)
+                let primary = buildBolt(from: e.anchor, to: pen, roughness: 0.24, rng: &rng)
+                strokeBolt(primary, in: ctx, strength: strength, scale: 1.0)
+
+                // Secondary forked tendril once the pen gets close.
+                if strength > 0.45, e.distance >= 10 {
+                    let tendrilStrength = min(1, (strength - 0.45) / 0.55) * strength
+                    let shift = CGFloat(rng.nextSignedUnit()) * min(16, e.distance * 0.45)
+                    let altAnchor = CGPoint(
+                        x: min(max(e.anchor.x + e.tangent.x * shift, 0), bounds.width),
+                        y: min(max(e.anchor.y + e.tangent.y * shift, 0), bounds.height)
+                    )
+                    let secondary = buildBolt(from: altAnchor, to: pen, roughness: 0.34, rng: &rng)
+                    strokeBolt(secondary, in: ctx, strength: tendrilStrength * 0.65, scale: 0.65)
+                }
+            }
+        }
+
+        if maxStrength > 0.01 {
+            drawFlare(in: ctx, at: pen, radius: 5.5 * (0.5 + 0.5 * maxStrength), alpha: 0.45 * maxStrength)
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func buildBolt(from a: CGPoint, to b: CGPoint, roughness: CGFloat, rng: inout SplitMix64) -> CGPath {
+        let length = hypot(b.x - a.x, b.y - a.y)
+        let subdivisions = length >= 36 ? 4 : 3
+        var points = [a, b]
+        var amplitude = length * roughness
+
+        for _ in 0..<subdivisions {
+            var next: [CGPoint] = []
+            next.reserveCapacity(points.count * 2 - 1)
+            for i in 0..<(points.count - 1) {
+                let p = points[i]
+                let q = points[i + 1]
+                let dx = q.x - p.x
+                let dy = q.y - p.y
+                let segLen = hypot(dx, dy)
+                var mid = CGPoint(x: (p.x + q.x) * 0.5, y: (p.y + q.y) * 0.5)
+                if segLen > 0.001 {
+                    let nx = -dy / segLen
+                    let ny = dx / segLen
+                    let offset = CGFloat(rng.nextSignedUnit()) * amplitude
+                    mid.x += nx * offset
+                    mid.y += ny * offset
+                }
+                next.append(p)
+                next.append(mid)
+            }
+            next.append(points[points.count - 1])
+            points = next
+            amplitude *= 0.54
+        }
+
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        return path
+    }
+
+    private func strokeBolt(_ path: CGPath, in ctx: CGContext, strength: CGFloat, scale: CGFloat) {
+        // 1. Rich outer electric-blue halo (high contrast on white pages, dark mode, and orange drag borders).
+        ctx.addPath(path)
+        ctx.setLineWidth(7.5 * scale)
+        ctx.setStrokeColor(OverlayStyle.arcOuterColor.withAlphaComponent(0.32 * strength).cgColor)
+        ctx.strokePath()
+
+        // 2. Bright electric-cyan plasma sheath.
+        ctx.addPath(path)
+        ctx.setLineWidth(3.0 * scale)
+        ctx.setStrokeColor(OverlayStyle.arcMidColor.withAlphaComponent(0.75 * strength).cgColor)
+        ctx.strokePath()
+
+        // 3. Razor-sharp hot white core.
+        ctx.addPath(path)
+        ctx.setLineWidth(1.2 * scale)
+        ctx.setStrokeColor(OverlayStyle.arcCoreColor.withAlphaComponent(0.95 * strength).cgColor)
+        ctx.strokePath()
+    }
+
+    private func drawFlare(in ctx: CGContext, at center: CGPoint, radius: CGFloat, alpha: CGFloat) {
+        guard radius > 0.5, alpha > 0.005 else { return }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let locations: [CGFloat] = [0.0, 0.35, 0.7, 1.0]
+        let colors: [CGColor] = [
+            OverlayStyle.arcCoreColor.withAlphaComponent(alpha).cgColor,
+            OverlayStyle.arcMidColor.withAlphaComponent(alpha * 0.65).cgColor,
+            OverlayStyle.arcOuterColor.withAlphaComponent(alpha * 0.25).cgColor,
+            OverlayStyle.arcOuterColor.withAlphaComponent(0).cgColor,
+        ]
+        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: locations) else {
+            return
+        }
+        ctx.drawRadialGradient(
+            gradient,
+            startCenter: center,
+            startRadius: 0,
+            endCenter: center,
+            endRadius: radius,
+            options: []
+        )
+    }
+}
+
+private struct SplitMix64 {
+    var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    /// Uniform random value in [-1, 1].
+    mutating func nextSignedUnit() -> Double {
+        let unit = Double(next() >> 11) * (1.0 / Double(1 << 53))
+        return unit * 2.0 - 1.0
     }
 }
