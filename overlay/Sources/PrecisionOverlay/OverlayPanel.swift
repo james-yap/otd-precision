@@ -43,6 +43,13 @@ final class OverlayController: NSObject {
     /// The pointer last moved with the pen rather than the mouse.
     private var penIsPointer = false
 
+    // Hover & drag animation state
+    private var hoverProgress: CGFloat = 0
+    private var dragProgress: CGFloat = 0
+    private var targetPointerPoint = NSPoint.zero
+    private var smoothedPointer = NSPoint.zero
+    private var hasPointerPoint = false
+
     // Edge spotlight state
     private var penInProximity = false
     private var targetPenPoint = NSPoint.zero
@@ -74,6 +81,7 @@ final class OverlayController: NSObject {
         rectView = RectView(
             onDrag: onDrag,
             onDragEnd: { [weak self] in self?.updateMovable(ignoreButtons: true) },
+            onDragStateChanged: { [weak self] in self?.wakeAnimationIfNeeded() },
             onPointerMoved: { [weak self] in self?.updateMovable() }
         )
         fullPanel.contentView = rectView
@@ -95,16 +103,23 @@ final class OverlayController: NSObject {
     }
 
     private func handlePointerEvent(_ event: NSEvent) {
+        let location = NSEvent.mouseLocation
+        targetPointerPoint = location
+        if !hasPointerPoint {
+            smoothedPointer = location
+            hasPointerPoint = true
+        }
+
         if event.type == .tabletProximity {
             let entering = event.isEnteringProximity
             penIsPointer = entering
             penInProximity = entering
             if entering {
-                targetPenPoint = NSEvent.mouseLocation
+                targetPenPoint = location
                 lastPenEventTime = ProcessInfo.processInfo.systemUptime
                 scheduleIdleCheck()
             }
-            wakeSpotlightIfNeeded()
+            wakeAnimationIfNeeded()
             updateMovable()
             return
         }
@@ -115,13 +130,15 @@ final class OverlayController: NSObject {
 
         if event.isPen {
             penInProximity = true
-            targetPenPoint = NSEvent.mouseLocation
+            targetPenPoint = location
             lastPenEventTime = ProcessInfo.processInfo.systemUptime
             scheduleIdleCheck()
-            wakeSpotlightIfNeeded()
+            wakeAnimationIfNeeded()
         } else if event.type != .leftMouseUp, penInProximity {
             penInProximity = false
-            wakeSpotlightIfNeeded()
+            wakeAnimationIfNeeded()
+        } else if movable || rectView.isDragging || hoverProgress > 0.001 {
+            wakeAnimationIfNeeded()
         }
 
         updateMovable(ignoreButtons: event.type == .leftMouseUp)
@@ -150,32 +167,54 @@ final class OverlayController: NSObject {
     private func setMovable(_ movable: Bool) {
         guard movable != self.movable else { return }
         self.movable = movable
+        // Restore click-through immediately when leaving movable state, even while the retract animation finishes.
         fullPanel.ignoresMouseEvents = !movable
+        wakeAnimationIfNeeded()
         syncPanels()
     }
 
     private func syncPanels() {
         guard visible else { return }
-        if movable || rectView.isDragging {
-            resetSpotlight()
-            fullPanel.orderFrontRegardless()
-            for item in cornerPanels { item.panel.orderOut(nil) }
-        } else {
-            for item in cornerPanels { item.panel.orderFrontRegardless() }
-            fullPanel.orderOut(nil)
-            renderSpotlight()
+        for item in cornerPanels {
+            if !item.panel.isVisible {
+                item.panel.orderFrontRegardless()
+            }
+            item.panel.alphaValue = max(0, 1 - hoverProgress * 1.4)
         }
+        if movable || rectView.isDragging || hoverProgress > 0.001 {
+            if !fullPanel.isVisible {
+                fullPanel.orderFrontRegardless()
+            }
+            let localPointer = hasPointerPoint
+                ? NSPoint(x: smoothedPointer.x - rectView.rect.minX, y: smoothedPointer.y - rectView.rect.minY)
+                : nil
+            rectView.updateAnimation(hover: hoverProgress, drag: dragProgress, pointerLocal: localPointer)
+        } else if fullPanel.isVisible {
+            fullPanel.orderOut(nil)
+        }
+        renderSpotlight()
     }
 
     func show(_ rect: NSRect, visible: Bool) {
         self.visible = visible
         guard visible else {
-            resetSpotlight()
+            resetAnimations()
             rectView.endDrag()
             setMovable(false)
             fullPanel.orderOut(nil)
             for item in cornerPanels { item.panel.orderOut(nil) }
             return
+        }
+        let oldRect = rectView.rect
+        if !oldRect.isEmpty {
+            let dx = rect.minX - oldRect.minX
+            let dy = rect.minY - oldRect.minY
+            if dx != 0 || dy != 0 {
+                spotCenter.x += dx
+                spotCenter.y += dy
+                smoothedPointer.x += dx
+                smoothedPointer.y += dy
+            }
         }
         rectView.rect = rect
         fullPanel.setFrame(rect, display: true)
@@ -186,10 +225,11 @@ final class OverlayController: NSObject {
             item.panel.setFrame(item.edge.frame(in: rect), display: false)
         }
         updateMovable()
+        wakeAnimationIfNeeded()
         syncPanels()
     }
 
-    // MARK: - Edge Spotlight
+    // MARK: - Animations & Edge Spotlight
 
     private func spotlightMetrics(in rect: NSRect) -> (threshold: CGFloat, radius: CGFloat) {
         let maxThreshold = min(rect.width, rect.height) * 0.35
@@ -199,7 +239,7 @@ final class OverlayController: NSObject {
     }
 
     private func targetSpotlightEnvelope() -> CGFloat {
-        guard visible, !movable, !rectView.isDragging, penInProximity else { return 0 }
+        guard visible, penInProximity else { return 0 }
         let rect = rectView.rect
         guard rect.insetBy(dx: -2, dy: -2).contains(targetPenPoint) else { return 0 }
         let (threshold, _) = spotlightMetrics(in: rect)
@@ -215,11 +255,20 @@ final class OverlayController: NSObject {
         return u * u * (3 - 2 * u)
     }
 
-    private func wakeSpotlightIfNeeded() {
-        let target = targetSpotlightEnvelope()
-        guard target > 0 || currentEnvelope > 0.001 else { return }
+    private func wakeAnimationIfNeeded() {
+        let targetHover: CGFloat = (visible && (movable || rectView.isDragging)) ? 1 : 0
+        let targetDrag: CGFloat = (visible && rectView.isDragging) ? 1 : 0
+        let targetSpot = targetSpotlightEnvelope()
+
+        let needsHoverOrDrag = abs(targetHover - hoverProgress) > 0.001
+            || abs(targetDrag - dragProgress) > 0.001
+            || (targetHover > 0 && hasPointerPoint
+                && hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) > 0.25)
+        let needsSpot = targetSpot > 0 || currentEnvelope > 0.001
+
+        guard needsHoverOrDrag || needsSpot else { return }
         if displayLink == nil {
-            let link = cornerPanels[0].panel.displayLink(target: self, selector: #selector(stepSpotlight(_:)))
+            let link = cornerPanels[0].panel.displayLink(target: self, selector: #selector(stepAnimations(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -257,75 +306,106 @@ final class OverlayController: NSObject {
             scheduleIdleCheck(after: remaining)
         } else {
             penInProximity = false
-            wakeSpotlightIfNeeded()
+            wakeAnimationIfNeeded()
         }
     }
 
-    @objc private func stepSpotlight(_ link: CADisplayLink) {
+    @objc private func stepAnimations(_ link: CADisplayLink) {
         let now = link.timestamp
         let dt = lastFrameTimestamp > 0 ? min(max(now - lastFrameTimestamp, 1.0 / 240.0), 0.05) : (1.0 / 60.0)
         lastFrameTimestamp = now
 
-        let target = targetSpotlightEnvelope()
+        // 1. Hover & drag state transitions
+        let targetHover: CGFloat = (visible && (movable || rectView.isDragging)) ? 1 : 0
+        let targetDrag: CGFloat = (visible && rectView.isDragging) ? 1 : 0
 
-        // When blooming from fully off, anchor directly at the pen so the spotlight doesn't sweep from an old corner.
-        if currentEnvelope < 0.002, target > 0 {
+        if hoverProgress < 0.002, targetHover > 0, hasPointerPoint {
+            smoothedPointer = targetPointerPoint
+        }
+
+        let hoverTau = targetHover >= hoverProgress ? OverlayStyle.hoverInTau : OverlayStyle.hoverOutTau
+        hoverProgress += (targetHover - hoverProgress) * CGFloat(1 - exp(-dt / hoverTau))
+        if targetHover == 0, hoverProgress < 0.002 { hoverProgress = 0 }
+        if targetHover == 1, hoverProgress > 0.998 { hoverProgress = 1 }
+
+        let dragTau = targetDrag >= dragProgress ? OverlayStyle.dragInTau : OverlayStyle.dragOutTau
+        dragProgress += (targetDrag - dragProgress) * CGFloat(1 - exp(-dt / dragTau))
+        if targetDrag == 0, dragProgress < 0.002 { dragProgress = 0 }
+        if targetDrag == 1, dragProgress > 0.998 { dragProgress = 1 }
+
+        if targetHover > 0, hasPointerPoint {
+            let ptrAlpha = CGFloat(1 - exp(-dt / OverlayStyle.spotlightPositionTau))
+            smoothedPointer.x += (targetPointerPoint.x - smoothedPointer.x) * ptrAlpha
+            smoothedPointer.y += (targetPointerPoint.y - smoothedPointer.y) * ptrAlpha
+        }
+
+        // 2. Pen edge spotlight (active both while writing and while dragging with the pen)
+        let targetSpot = targetSpotlightEnvelope()
+
+        if currentEnvelope < 0.002, targetSpot > 0 {
             spotCenter = targetPenPoint
         }
 
-        let tau = target >= currentEnvelope ? OverlayStyle.spotlightFadeInTau : OverlayStyle.spotlightFadeOutTau
-        currentEnvelope += (target - currentEnvelope) * CGFloat(1 - exp(-dt / tau))
+        let spotTau = targetSpot >= currentEnvelope ? OverlayStyle.spotlightFadeInTau : OverlayStyle.spotlightFadeOutTau
+        currentEnvelope += (targetSpot - currentEnvelope) * CGFloat(1 - exp(-dt / spotTau))
 
-        if target > 0 {
+        if targetSpot > 0 {
             let posAlpha = CGFloat(1 - exp(-dt / OverlayStyle.spotlightPositionTau))
             spotCenter.x += (targetPenPoint.x - spotCenter.x) * posAlpha
             spotCenter.y += (targetPenPoint.y - spotCenter.y) * posAlpha
         }
 
-        if target == 0, currentEnvelope < 0.002 {
+        if targetSpot == 0, currentEnvelope < 0.002 {
             currentEnvelope = 0
         }
 
-        renderSpotlight()
+        syncPanels()
 
-        let envConverged = abs(target - currentEnvelope) < 0.001
-        let posConverged = target == 0 || hypot(targetPenPoint.x - spotCenter.x, targetPenPoint.y - spotCenter.y) < 0.25
-        if envConverged && posConverged {
-            if target == 0 {
-                currentEnvelope = 0
-                renderSpotlight()
-            }
+        let hoverConverged = abs(targetHover - hoverProgress) < 0.001
+        let dragConverged = abs(targetDrag - dragProgress) < 0.001
+        let ptrConverged = targetHover == 0 || !hasPointerPoint
+            || hypot(targetPointerPoint.x - smoothedPointer.x, targetPointerPoint.y - smoothedPointer.y) < 0.25
+        let envConverged = abs(targetSpot - currentEnvelope) < 0.001
+        let posConverged = targetSpot == 0
+            || hypot(targetPenPoint.x - spotCenter.x, targetPenPoint.y - spotCenter.y) < 0.25
+
+        if hoverConverged && dragConverged && ptrConverged && envConverged && posConverged {
+            if targetHover == 0 { hoverProgress = 0 }
+            if targetDrag == 0 { dragProgress = 0 }
+            if targetSpot == 0 { currentEnvelope = 0 }
+            syncPanels()
             pauseDisplayLink()
         }
     }
 
     private func renderSpotlight() {
-        guard visible, !movable, !rectView.isDragging, currentEnvelope > 0.001 else {
+        guard visible, currentEnvelope > 0.001 else {
             for item in edgePanels { item.panel.orderOut(nil) }
             return
         }
         let rect = rectView.rect
         let (_, radius) = spotlightMetrics(in: rect)
-        let anchorWindow = cornerPanels[0].panel.windowNumber
+        let aboveFull = fullPanel.isVisible
+        let anchorWindow = aboveFull ? fullPanel.windowNumber : cornerPanels[0].panel.windowNumber
 
         for item in edgePanels {
             if item.edge.intersects(center: spotCenter, radius: radius, in: rect) {
                 let frame = item.edge.frame(in: rect)
                 let localCenter = NSPoint(x: spotCenter.x - frame.minX, y: spotCenter.y - frame.minY)
                 item.view.update(localCenter: localCenter, radius: radius, envelope: currentEnvelope)
-                if !item.panel.isVisible {
-                    item.panel.order(.below, relativeTo: anchorWindow)
-                }
+                item.panel.order(aboveFull ? .above : .below, relativeTo: anchorWindow)
             } else if item.panel.isVisible {
                 item.panel.orderOut(nil)
             }
         }
     }
 
-    private func resetSpotlight() {
+    private func resetAnimations() {
         pauseDisplayLink()
         idleTimer?.invalidate()
         idleTimer = nil
+        hoverProgress = 0
+        dragProgress = 0
         currentEnvelope = 0
         for item in edgePanels { item.panel.orderOut(nil) }
     }

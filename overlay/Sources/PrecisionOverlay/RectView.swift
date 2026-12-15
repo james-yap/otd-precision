@@ -14,9 +14,23 @@ enum OverlayStyle {
     /// Border while the rectangle can be dragged: the pointer is over a corner tab, or Hold to Drag is held over it.
     static let movableBorderColor = NSColor.controlAccentColor
     static let movableBorderWidth: CGFloat = 3
+    /// Soft inward border wash while hovering / movable.
+    static let movableWashDepth: CGFloat = 12
+    static let movableWashAlpha: CGFloat = 0.09
     /// Border while the rectangle is being dragged.
     static let draggingBorderColor = NSColor.systemOrange
     static let draggingBorderWidth: CGFloat = 5
+    /// Soft inward border wash while actively dragging.
+    static let draggingWashDepth: CGFloat = 18
+    static let draggingWashAlpha: CGFloat = 0.16
+    /// Subtle specular sheen along the hovered/dragged border tracking the pointer.
+    static let borderSheenRadius: CGFloat = 110
+    static let borderSheenAlpha: CGFloat = 0.32
+    /// Exponential smoothing time constants (seconds) for hover and drag state transitions.
+    static let hoverInTau: TimeInterval = 0.06
+    static let hoverOutTau: TimeInterval = 0.14
+    static let dragInTau: TimeInterval = 0.045
+    static let dragOutTau: TimeInterval = 0.12
     /// Soft edge spotlight that illuminates approaching borders when the pen nears the boundary.
     static let spotlightColor = NSColor.controlAccentColor
     /// Pen distance from an edge where the spotlight begins to illuminate (capped to 35% of the shorter side).
@@ -46,18 +60,29 @@ final class RectView: NSView {
     var isDragging: Bool { dragStart != nil }
     private let onDrag: (NSPoint) -> Void
     private let onDragEnd: () -> Void
+    private let onDragStateChanged: () -> Void
     private let onPointerMoved: () -> Void
+    private var hoverProgress: CGFloat = 0
+    private var dragProgress: CGFloat = 0
+    private var pointerLocal: NSPoint?
     private var dragStart: (mouse: NSPoint, center: NSPoint)? {
-        didSet { if (dragStart == nil) != (oldValue == nil) { needsDisplay = true } }
+        didSet {
+            if (dragStart == nil) != (oldValue == nil) {
+                onDragStateChanged()
+                needsDisplay = true
+            }
+        }
     }
 
     init(
         onDrag: @escaping (NSPoint) -> Void,
         onDragEnd: @escaping () -> Void,
+        onDragStateChanged: @escaping () -> Void,
         onPointerMoved: @escaping () -> Void
     ) {
         self.onDrag = onDrag
         self.onDragEnd = onDragEnd
+        self.onDragStateChanged = onDragStateChanged
         self.onPointerMoved = onPointerMoved
         super.init(frame: .zero)
     }
@@ -74,6 +99,13 @@ final class RectView: NSView {
             options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self
         ))
+    }
+
+    func updateAnimation(hover: CGFloat, drag: CGFloat, pointerLocal: NSPoint?) {
+        self.hoverProgress = hover
+        self.dragProgress = drag
+        self.pointerLocal = pointerLocal
+        needsDisplay = true
     }
 
     func endDrag() {
@@ -106,15 +138,158 @@ final class RectView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard hoverProgress > 0.001, bounds.width > 0, bounds.height > 0,
+              let ctx = NSGraphicsContext.current?.cgContext
+        else { return }
+
         OverlayStyle.fillColor.setFill()
         bounds.fill()
-        let (width, color) = dragStart != nil
-            ? (OverlayStyle.draggingBorderWidth, OverlayStyle.draggingBorderColor)
-            : (OverlayStyle.movableBorderWidth, OverlayStyle.movableBorderColor)
-        let border = NSBezierPath(rect: bounds.insetBy(dx: width / 2, dy: width / 2))
-        border.lineWidth = width
-        color.setStroke()
-        border.stroke()
+
+        let easedHover = hoverProgress * hoverProgress * (3 - 2 * hoverProgress)
+        let color = blendColor(
+            from: OverlayStyle.movableBorderColor,
+            to: OverlayStyle.draggingBorderColor,
+            t: dragProgress
+        )
+        let width = OverlayStyle.movableBorderWidth
+            + (OverlayStyle.draggingBorderWidth - OverlayStyle.movableBorderWidth) * dragProgress
+        let washDepth = min(
+            OverlayStyle.movableWashDepth
+                + (OverlayStyle.draggingWashDepth - OverlayStyle.movableWashDepth) * dragProgress,
+            bounds.width / 4,
+            bounds.height / 4
+        )
+        let washAlpha = (OverlayStyle.movableWashAlpha
+            + (OverlayStyle.draggingWashAlpha - OverlayStyle.movableWashAlpha) * dragProgress) * easedHover
+
+        // 1. Soft inward border wash along all 4 mitered sides.
+        if washAlpha > 0.001, washDepth > 0 {
+            drawInwardWash(in: ctx, color: color, depth: washDepth, maxAlpha: washAlpha)
+        }
+
+        // 2. Border stroke extending smoothly from the 4 corners into the full rectangle.
+        let insetRect = bounds.insetBy(dx: width / 2, dy: width / 2)
+        let borderPath = animatedBorderPath(in: insetRect, progress: easedHover)
+        let strokeAlpha = min(1, easedHover * 1.15)
+
+        ctx.saveGState()
+        ctx.addPath(borderPath)
+        ctx.setLineWidth(width)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.miter)
+        ctx.setStrokeColor(color.withAlphaComponent(strokeAlpha).cgColor)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 3. Subtle pointer-tracking specular sheen restricted strictly to the border stroke.
+        if let pointer = pointerLocal, easedHover > 0.05 {
+            let sheenAlpha = (OverlayStyle.borderSheenAlpha + 0.10 * dragProgress) * easedHover
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let locations: [CGFloat] = [0.0, 0.35, 0.7, 1.0]
+            let colors = locations.map { t -> CGColor in
+                let k = 1 - t * t
+                return NSColor.white.withAlphaComponent(sheenAlpha * k * k).cgColor
+            } as CFArray
+            if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
+                ctx.saveGState()
+                ctx.addPath(borderPath)
+                ctx.setLineWidth(width)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.miter)
+                ctx.replacePathWithStrokedPath()
+                ctx.clip()
+                ctx.drawRadialGradient(
+                    gradient,
+                    startCenter: pointer,
+                    startRadius: 0,
+                    endCenter: pointer,
+                    endRadius: OverlayStyle.borderSheenRadius,
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        }
+    }
+
+    private func animatedBorderPath(in r: NSRect, progress: CGFloat) -> CGPath {
+        if progress >= 0.999 {
+            return CGPath(rect: r, transform: nil)
+        }
+        let halfW = r.width / 2
+        let halfH = r.height / 2
+        let minArmX = min(OverlayStyle.cornerLength, halfW)
+        let minArmY = min(OverlayStyle.cornerLength, halfH)
+        let armX = minArmX + (halfW - minArmX) * progress
+        let armY = minArmY + (halfH - minArmY) * progress
+
+        let path = CGMutablePath()
+        // Bottom-left
+        path.move(to: CGPoint(x: r.minX, y: r.minY + armY))
+        path.addLine(to: CGPoint(x: r.minX, y: r.minY))
+        path.addLine(to: CGPoint(x: r.minX + armX, y: r.minY))
+        // Bottom-right
+        path.move(to: CGPoint(x: r.maxX - armX, y: r.minY))
+        path.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        path.addLine(to: CGPoint(x: r.maxX, y: r.minY + armY))
+        // Top-right
+        path.move(to: CGPoint(x: r.maxX, y: r.maxY - armY))
+        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        path.addLine(to: CGPoint(x: r.maxX - armX, y: r.maxY))
+        // Top-left
+        path.move(to: CGPoint(x: r.minX + armX, y: r.maxY))
+        path.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        path.addLine(to: CGPoint(x: r.minX, y: r.maxY - armY))
+        return path
+    }
+
+    private func drawInwardWash(in ctx: CGContext, color: NSColor, depth: CGFloat, maxAlpha: CGFloat) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let locations: [CGFloat] = [0.0, 0.3, 0.65, 1.0]
+        let colors = locations.map { t -> CGColor in
+            let falloff = (1 - t) * (1 - t)
+            return color.withAlphaComponent(maxAlpha * falloff).cgColor
+        } as CFArray
+        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) else { return }
+
+        let w = bounds.width
+        let h = bounds.height
+        let sides: [(points: [CGPoint], start: CGPoint, end: CGPoint)] = [
+            // Left
+            ([CGPoint(x: 0, y: 0), CGPoint(x: depth, y: depth), CGPoint(x: depth, y: h - depth), CGPoint(x: 0, y: h)],
+             CGPoint(x: 0, y: 0), CGPoint(x: depth, y: 0)),
+            // Right
+            ([CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: w - depth, y: h - depth), CGPoint(x: w - depth, y: depth)],
+             CGPoint(x: w, y: 0), CGPoint(x: w - depth, y: 0)),
+            // Bottom
+            ([CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w - depth, y: depth), CGPoint(x: depth, y: depth)],
+             CGPoint(x: 0, y: 0), CGPoint(x: 0, y: depth)),
+            // Top
+            ([CGPoint(x: 0, y: h), CGPoint(x: depth, y: h - depth), CGPoint(x: w - depth, y: h - depth), CGPoint(x: w, y: h)],
+             CGPoint(x: 0, y: h), CGPoint(x: 0, y: h - depth)),
+        ]
+
+        for side in sides {
+            ctx.saveGState()
+            let clip = CGMutablePath()
+            clip.addLines(between: side.points)
+            clip.closeSubpath()
+            ctx.addPath(clip)
+            ctx.clip()
+            ctx.drawLinearGradient(gradient, start: side.start, end: side.end, options: [])
+            ctx.restoreGState()
+        }
+    }
+
+    private func blendColor(from a: NSColor, to b: NSColor, t: CGFloat) -> NSColor {
+        let ca = a.usingColorSpace(.sRGB) ?? a
+        let cb = b.usingColorSpace(.sRGB) ?? b
+        let clamped = min(max(t, 0), 1)
+        return NSColor(
+            srgbRed: ca.redComponent + (cb.redComponent - ca.redComponent) * clamped,
+            green: ca.greenComponent + (cb.greenComponent - ca.greenComponent) * clamped,
+            blue: ca.blueComponent + (cb.blueComponent - ca.blueComponent) * clamped,
+            alpha: ca.alphaComponent + (cb.alphaComponent - ca.alphaComponent) * clamped
+        )
     }
 }
 
