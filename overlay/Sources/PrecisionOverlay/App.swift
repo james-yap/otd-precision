@@ -121,7 +121,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         for item in areaItems {
             item.state = abs(Self.areaFractions[item.tag].value - fraction) < 0.001 ? .on : .off
         }
-        overlay.show(rect, on: screen(for: rect.center).frame, visible: active)
+        overlay.show(rect, on: screen(for: rect.center), visible: active)
         sendState()
     }
 

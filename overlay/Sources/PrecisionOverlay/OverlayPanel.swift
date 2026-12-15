@@ -42,6 +42,7 @@ final class OverlayController: NSObject {
     private let cornerPanels: [(corner: OverlayCorner, panel: OverlayPanel)]
     private let edgePanels: [(edge: OverlayEdge, panel: OverlayPanel, view: EdgeSpotlightView)]
     private var rectView: RectView!
+    private weak var currentScreen: NSScreen?
     private var screenFrame = NSRect.zero
     private var visible = false
     private var movable = false
@@ -64,6 +65,7 @@ final class OverlayController: NSObject {
     private var lastPenEventTime: TimeInterval = 0
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var displayLink: CADisplayLink?
+    private weak var displayLinkScreen: NSScreen?
     private var idleTimer: Timer?
 
     /// The plugin's Hold to Drag binding is held.
@@ -214,8 +216,9 @@ final class OverlayController: NSObject {
         renderSpotlight()
     }
 
-    func show(_ rect: NSRect, on screenFrame: NSRect, visible: Bool) {
-        self.screenFrame = screenFrame
+    func show(_ rect: NSRect, on screen: NSScreen, visible: Bool) {
+        self.currentScreen = screen
+        self.screenFrame = screen.frame
         self.visible = visible
         guard visible else {
             resetAnimations()
@@ -296,10 +299,14 @@ final class OverlayController: NSObject {
         let needsEdge = targetSpot > 0 || targetPresence > 0 || currentEnvelope > 0.001 || penPresence > 0.001
 
         guard needsHoverOrDrag || needsEdge else { return }
-        if displayLink == nil {
-            let link = fullPanel.displayLink(target: self, selector: #selector(stepAnimations(_:)))
+        if let screen = currentScreen ?? NSScreen.main ?? NSScreen.screens.first,
+           displayLink == nil || displayLinkScreen !== screen {
+            displayLink?.invalidate()
+            let link = screen.displayLink(target: self, selector: #selector(stepAnimations(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
+            displayLinkScreen = screen
+            lastFrameTimestamp = 0
         }
         if displayLink?.isPaused == true {
             lastFrameTimestamp = 0
