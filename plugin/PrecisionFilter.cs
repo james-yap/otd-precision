@@ -61,8 +61,15 @@ public sealed class PrecisionFilter : IPositionedPipelineElement<IDeviceReport>
                 if (canDrag && report is ITabletReport { Pressure: > 0 })
                     MoveRectangle(pen, state);
 
-                // Always use the actual rectangle, including screen-edge clamping and screen changes.
-                absolute.Position = targetOrigin + globalToOtd + pen * targetSize;
+                // Always use the actual rectangle, clamping the cursor to the overlay's screen when the rect overhangs an edge.
+                var position = targetOrigin + pen * targetSize;
+                if (precision && state.ScreenSize.X > 0 && state.ScreenSize.Y > 0)
+                {
+                    var min = state.ScreenOrigin;
+                    var max = state.ScreenOrigin + state.ScreenSize - new Vector2(0.01f, 0.01f);
+                    position = Vector2.Clamp(position, min, max);
+                }
+                absolute.Position = position + globalToOtd;
             }
         }
 

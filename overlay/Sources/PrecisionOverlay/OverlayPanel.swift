@@ -26,6 +26,10 @@ final class OverlayPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 /// The precision rectangle. At rest, only 4 tiny corner panels are on screen so nothing sits over the underlying
@@ -38,6 +42,7 @@ final class OverlayController: NSObject {
     private let cornerPanels: [(corner: OverlayCorner, panel: OverlayPanel)]
     private let edgePanels: [(edge: OverlayEdge, panel: OverlayPanel, view: EdgeSpotlightView)]
     private var rectView: RectView!
+    private var screenFrame = NSRect.zero
     private var visible = false
     private var movable = false
     /// The pointer last moved with the pen rather than the mouse.
@@ -153,7 +158,7 @@ final class OverlayController: NSObject {
     }
 
     private func canGrab(at mouse: NSPoint, isPen: Bool) -> Bool {
-        guard rectView.rect.contains(mouse) else { return false }
+        guard rectView.rect.contains(mouse), screenFrame.contains(mouse) else { return false }
         if dragHeld { return true }
         return !isPen && inCornerTab(mouse)
     }
@@ -177,10 +182,14 @@ final class OverlayController: NSObject {
     private func syncPanels() {
         guard visible else { return }
         for item in cornerPanels {
-            if !item.panel.isVisible {
-                item.panel.orderFrontRegardless()
+            if item.corner.frame(in: rectView.rect).intersects(screenFrame) {
+                if !item.panel.isVisible {
+                    item.panel.orderFrontRegardless()
+                }
+                item.panel.alphaValue = max(0, 1 - hoverProgress * 1.4)
+            } else if item.panel.isVisible {
+                item.panel.orderOut(nil)
             }
-            item.panel.alphaValue = max(0, 1 - hoverProgress * 1.4)
         }
         if movable || rectView.isDragging || hoverProgress > 0.001 {
             if !fullPanel.isVisible {
@@ -205,7 +214,8 @@ final class OverlayController: NSObject {
         renderSpotlight()
     }
 
-    func show(_ rect: NSRect, visible: Bool) {
+    func show(_ rect: NSRect, on screenFrame: NSRect, visible: Bool) {
+        self.screenFrame = screenFrame
         self.visible = visible
         guard visible else {
             resetAnimations()
@@ -287,7 +297,7 @@ final class OverlayController: NSObject {
 
         guard needsHoverOrDrag || needsEdge else { return }
         if displayLink == nil {
-            let link = cornerPanels[0].panel.displayLink(target: self, selector: #selector(stepAnimations(_:)))
+            let link = fullPanel.displayLink(target: self, selector: #selector(stepAnimations(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -415,15 +425,19 @@ final class OverlayController: NSObject {
         }
         let rect = rectView.rect
         let (_, radius) = MagneticBow.spotlightMetrics(in: rect)
-        let anchorWindow = cornerPanels[0].panel.windowNumber
+        let anchorWindow = cornerPanels.first { $0.panel.isVisible }?.panel.windowNumber
 
         for item in edgePanels {
-            if item.edge.intersects(center: spotCenter, radius: radius, in: rect) {
-                let frame = item.edge.frame(in: rect)
+            let frame = item.edge.frame(in: rect)
+            if frame.intersects(screenFrame), item.edge.intersects(center: spotCenter, radius: radius, in: rect) {
                 let localCenter = NSPoint(x: spotCenter.x - frame.minX, y: spotCenter.y - frame.minY)
                 item.view.update(localCenter: localCenter, radius: radius, envelope: currentEnvelope * restAlpha)
                 if !item.panel.isVisible {
-                    item.panel.order(.below, relativeTo: anchorWindow)
+                    if let anchorWindow {
+                        item.panel.order(.below, relativeTo: anchorWindow)
+                    } else {
+                        item.panel.orderFrontRegardless()
+                    }
                 }
             } else if item.panel.isVisible {
                 item.panel.orderOut(nil)

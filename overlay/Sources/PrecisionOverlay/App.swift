@@ -121,7 +121,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         for item in areaItems {
             item.state = abs(Self.areaFractions[item.tag].value - fraction) < 0.001 ? .on : .off
         }
-        overlay.show(rect, visible: active)
+        overlay.show(rect, on: screen(for: rect.center).frame, visible: active)
         sendState()
     }
 
@@ -139,13 +139,17 @@ final class AppController: NSObject, NSApplicationDelegate {
         [r.minX, mainHeight - r.maxY, r.width, r.height].map { Double($0) }
     }
 
-    /// Sizes the rectangle to `fraction` of the screen under its center and keeps it on that screen.
+    /// Sizes the rectangle to `fraction` of the screen under its center and keeps its center on that screen.
     private func fitted(_ center: NSPoint) -> NSRect {
         let frame = screen(for: center).frame
         let size = NSSize(width: (frame.width * fraction).rounded(), height: (frame.height * fraction).rounded())
-        let x = min(max(center.x - size.width / 2, frame.minX), frame.maxX - size.width)
-        let y = min(max(center.y - size.height / 2, frame.minY), frame.maxY - size.height)
-        return NSRect(origin: NSPoint(x: x.rounded(), y: y.rounded()), size: size)
+        let minX = ceil(frame.minX - size.width / 2)
+        let maxX = ceil(frame.maxX - size.width / 2) - 1
+        let minY = ceil(frame.minY - size.height / 2)
+        let maxY = ceil(frame.maxY - size.height / 2) - 1
+        let x = min(max((center.x - size.width / 2).rounded(), minX), maxX)
+        let y = min(max((center.y - size.height / 2).rounded(), minY), maxY)
+        return NSRect(origin: NSPoint(x: x, y: y), size: size)
     }
 
     private func screen(for center: NSPoint) -> NSScreen {
