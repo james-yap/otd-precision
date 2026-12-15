@@ -20,7 +20,7 @@ The plugin starts listening once the pen first moves, and the overlay reconnects
 
 - Menu bar icon: turn precision mode on and off, pick the area (1/2, 1/3 or 1/4 of the screen), or re-center it.
 - Hover any of the 4 corner brackets with the mouse to highlight the rectangle and drag it. At rest only the 4 tiny corner panels sit on screen, so clicks, scrolling, and pen input pass straight through to whatever is underneath.
-- As the pen nears an edge of the precision rectangle, a soft click-through edge spotlight progressively illuminates the approaching border near the pen tip and fades out when the pen retreats, leaves proximity, or sits idle.
+- As the pen nears an edge of the precision rectangle (while writing or dragging), the approaching border softly illuminates with a high-contrast core and bows magnetically toward the pen, then fades out when the pen retreats, leaves proximity, or sits idle.
 - Drag the rectangle to another screen to map the pen there. Turning precision mode off or holding the bypass button maps the pen to that whole screen.
 - Quitting the overlay turns precision mode off and restores OTD's own display mapping.
 - Bindings: in OTD's Bindings or Auxiliary Settings tab, set an express key (or pen button) to one of:
