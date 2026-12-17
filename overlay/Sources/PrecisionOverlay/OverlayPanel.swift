@@ -216,11 +216,11 @@ final class OverlayController: NSObject {
         renderSpotlight()
     }
 
-    func show(_ rect: NSRect, on screen: NSScreen, visible: Bool) {
+    func show(_ rect: NSRect, on screen: NSScreen?, visible: Bool) {
         self.currentScreen = screen
-        self.screenFrame = screen.frame
-        self.visible = visible
-        guard visible else {
+        self.screenFrame = screen?.frame ?? .zero
+        self.visible = visible && screen != nil
+        guard self.visible else {
             resetAnimations()
             rectView.endDrag()
             setMovable(false)
